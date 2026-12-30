@@ -1,0 +1,149 @@
+/// Pre-tokenizer unit tests and differential oracle tests against official OpenAI regexes.
+namespace tiktoken
+
+priv fn corpus_for_diff() -> Vec<str> {
+    [
+        "",
+        "hello world",
+        "hello  world",
+        "   hello   world   ",
+        "don't won't I'm I've I'll I'd you're",
+        "DON'T WON'T I'M I'VE I'LL I'D YOU'RE",
+        "rer 'rer 'RE 's 'S 'll 'LL 've 'VE 'm 'M 'd 'D 't 'T",
+        " 's 't 're",
+        "0 1 12 123 1234 12345 1234567890",
+        "a1234b 99999x 0000000000000000",
+        "today\n ",
+        "today\n \n",
+        "today\n  \n",
+        "today\n \n  ",
+        "today\n \nx",
+        "today\n  x",
+        "  \n x",
+        "  !",
+        "\n\n0",
+        "\t\n\r ",
+        "\thello\t123",
+        "a\r\nb\r\n\r\n",
+        "!\n/",
+        "foo/bar\n//baz///",
+        " \u{0085}0",
+        "Hello WORLD camelCase HTTPServer ABCdef A's hello'S don't's",
+        "café naïve résumé ÜBER Straße",
+        "Привет мир 2026!",
+        "Ελληνικά 1234",
+        "请考试我的软件！12345",
+        "世界A",
+        "A世界B",
+        "مرحبا بالعالم ١٢٣٤",
+        "நடிகர் சூர்யா",
+        "e\u{0301} test \u{0301} x",
+        "👍🔥🚀 hello 👍world",
+        "fn main() -> u64 { let x = 42; x + 1 }\n",
+    ]
+}
+
+priv fn split_with_compiled(cpt: CompiledPreTokenizer, text: str) -> Vec<str> {
+    let spans: Vec<PieceSpan> = []
+    collect_spans_compiled(cpt, text, 0u64, text.len(), mut spans)
+    let out: Vec<str> = Vec.with_capacity(spans.len())
+    for sp in spans {
+        let piece: str = text[sp.lo..sp.hi].clone()
+        out.push(move piece)
+    }
+    out
+}
+
+test "differential oracle: native R50kBase matches official R50K_PAT_STR PCRE" {
+    let oracle_cpt: CompiledPreTokenizer = compile_pretokenizer(.CustomRegex(R50K_PAT_STR))?
+    let samples: Vec<str> = corpus_for_diff()
+    for s in samples {
+        let fast: Vec<str> = PreTokenizer.R50kBase.split(s)?
+        let p50k: Vec<str> = PreTokenizer.P50kBase.split(s)?
+        let oracle: Vec<str> = split_with_compiled(oracle_cpt, s)
+        assert fast == oracle
+        assert p50k == oracle
+    }
+}
+
+test "differential oracle: native Cl100kBase matches official CL100K_PAT_STR PCRE" {
+    let oracle_cpt: CompiledPreTokenizer = compile_pretokenizer(.CustomRegex(CL100K_PAT_STR))?
+    let samples: Vec<str> = corpus_for_diff()
+    for s in samples {
+        let fast: Vec<str> = PreTokenizer.Cl100kBase.split(s)?
+        let oracle: Vec<str> = split_with_compiled(oracle_cpt, s)
+        assert fast == oracle
+    }
+}
+
+test "differential oracle: native O200kBase matches official O200K_PAT_STR PCRE" {
+    let oracle_cpt: CompiledPreTokenizer = compile_pretokenizer(.CustomRegex(O200K_PAT_STR))?
+    let samples: Vec<str> = corpus_for_diff()
+    for s in samples {
+        let fast: Vec<str> = PreTokenizer.O200kBase.split(s)?
+        let oracle: Vec<str> = split_with_compiled(oracle_cpt, s)
+        assert fast == oracle
+    }
+}
+
+test "explicit piece splits for r50k, cl100k, and o200k differences" {
+    // Contractions: r50k is case-sensitive; cl100k is case-insensitive; o200k attaches contraction to word.
+    assert PreTokenizer.R50kBase.split("don't")? == ["don", "'t"]
+    assert PreTokenizer.R50kBase.split("DON'T")? == ["DON", "'", "T"]
+    assert PreTokenizer.Cl100kBase.split("DON'T")? == ["DON", "'T"]
+    assert PreTokenizer.O200kBase.split("don't")? == ["don't"]
+    assert PreTokenizer.O200kBase.split("DON'T")? == ["DON'T"]
+
+    // cl100k upstream regex edge cases (`test_simple_regex` and `test_basic_encode`).
+    assert PreTokenizer.Cl100kBase.split("rer")? == ["rer"]
+    assert PreTokenizer.Cl100kBase.split("'rer")? == ["'re", "r"]
+    assert PreTokenizer.Cl100kBase.split("today\n ")? == ["today", "\n "]
+    assert PreTokenizer.Cl100kBase.split("today\n \n")? == ["today", "\n \n"]
+    assert PreTokenizer.Cl100kBase.split("today\n  \n")? == ["today", "\n  \n"]
+    assert PreTokenizer.Cl100kBase.split("  !")? == [" ", " !"]
+    assert PreTokenizer.Cl100kBase.split(" \u{0085}0")? == [" ", "\u{0085}", "0"]
+
+    // Digits: r50k keeps full run, cl100k & o200k chunk to 1..=3 digits.
+    assert PreTokenizer.R50kBase.split("123456")? == ["123456"]
+    assert PreTokenizer.Cl100kBase.split("12345")? == ["123", "45"]
+    assert PreTokenizer.O200kBase.split("12345")? == ["123", "45"]
+
+    // o200k cased splits, trailing slash on punctuation, and newline vs trailing space.
+    assert PreTokenizer.O200kBase.split("camelCase")? == ["camel", "Case"]
+    assert PreTokenizer.O200kBase.split("HTTPServer")? == ["HTTPServer"]
+    assert PreTokenizer.O200kBase.split("世界A")? == ["世界", "A"]
+    assert PreTokenizer.O200kBase.split("!\n/")? == ["!\n/"]
+    assert PreTokenizer.Cl100kBase.split("!\n/")? == ["!\n", "/"]
+    assert PreTokenizer.O200kBase.split("today\n ")? == ["today", "\n", " "]
+}
+
+test "Whitespace, Bytes, and CustomRegex pre-tokenizers including error handling" {
+    assert PreTokenizer.Whitespace.split("  hello   world\t!\n")? == [
+        "  ",
+        "hello",
+        "   ",
+        "world",
+        "\t",
+        "!",
+        "\n",
+    ]
+    assert PreTokenizer.Whitespace.split("")?.is_empty()
+
+    assert PreTokenizer.Bytes.split("hello world\n")? == ["hello world\n"]
+    assert PreTokenizer.Bytes.split("")?.is_empty()
+
+    // Custom regex splitting words & punctuation.
+    let word_re: PreTokenizer = .CustomRegex("[A-Za-z]+|[0-9]+|[^A-Za-z0-9]+")
+    assert word_re.split("abc123!!")? == ["abc", "123", "!!"]
+
+    // Custom regex that can match empty string must still terminate cleanly without hanging.
+    let zero_re: PreTokenizer = .CustomRegex("a*")
+    assert zero_re.split("aba")? == ["a", "a"]
+
+    // Empty or malformed custom regex fails with `Error.InvalidRegex`.
+    let empty_res: Result<Vec<str>, Error> = try PreTokenizer.CustomRegex("").split("abc")
+    assert empty_res is .Err(.InvalidRegex { .. })
+
+    let bad_res: Result<Vec<str>, Error> = try PreTokenizer.CustomRegex("[unclosed").split("abc")
+    assert bad_res is .Err(.InvalidRegex { .. })
+}

@@ -1,0 +1,170 @@
+/// Parser and serializer for OpenAI's `.tiktoken` BPE vocabulary format (`<base64_token> <rank>\n`).
+///
+/// Uses Blood's built-in `std.enc` RFC 4648 Base64 codec (zero external dependencies, zero I/O).
+namespace tiktoken
+
+/// Deterministic 128-bit SipHash key for capability-free `std.SecureMap` instances.
+priv const DETERMINISTIC_SIP_KEY_BYTES: [u8; 16] = [
+    0x74u8, 0x69u8, 0x6bu8, 0x74u8, 0x6fu8, 0x6bu8, 0x65u8, 0x6eu8,
+    0x42u8, 0x6cu8, 0x6fu8, 0x6fu8, 0x64u8, 0x30u8, 0x31u8, 0x37u8,
+]
+
+/// Return the default deterministic `std.crypto.SipKey` used by `CoreBPE` (`caps: []`).
+priv fn deterministic_sip_key() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes(DETERMINISTIC_SIP_KEY_BYTES)
+}
+
+/// Parse a `.tiktoken` BPE file's text into ordered `(token_bytes, rank)` entries.
+///
+/// Format: one `<base64_token> <rank>` entry per non-empty line (supporting `\n` and `\r\n`).
+/// Validates Base64 syntax, unsigned 32-bit rank range (excluding reserved sentinel `u32.MAX`),
+/// and rejects malformed lines with 1-based line numbers.
+pub fn parse_tiktoken_bpe_entries(bpe_text: str) -> Vec<(Vec<u8>, u32)> fails { Error } {
+    let entries: Vec<(Vec<u8>, u32)> = []
+    let bytes: [u8] = bpe_text
+    let n: u64 = bytes.len
+    let pos: u64 = 0u64
+    let line_no: u64 = 0u64
+
+    while pos < n {
+        line_no += 1u64
+        let line_start: u64 = pos
+        while pos < n && bytes[pos] != 10u8 {
+            pos += 1u64
+        }
+        let line_end: u64 = pos
+        if pos < n && bytes[pos] == 10u8 {
+            pos += 1u64
+        }
+        // Strip trailing CR for CRLF line endings.
+        if line_end > line_start && bytes[line_end - 1u64] == 13u8 {
+            line_end -= 1u64
+        }
+        // Skip leading/trailing ASCII whitespace to detect blank lines cleanly.
+        let s: u64 = line_start
+        while s < line_end && (bytes[s] == 32u8 || bytes[s] == 9u8) {
+            s += 1u64
+        }
+        let e: u64 = line_end
+        while e > s && (bytes[e - 1u64] == 32u8 || bytes[e - 1u64] == 9u8) {
+            e -= 1u64
+        }
+        if s >= e { continue }
+
+        // Split `<base64_token>` and `<rank>` on whitespace.
+        let sep: u64 = s
+        while sep < e && bytes[sep] != 32u8 && bytes[sep] != 9u8 {
+            sep += 1u64
+        }
+        if sep >= e {
+            fail Error.InvalidBpeFormat {
+                line: line_no,
+                message: "expected '<base64_token> <rank>' separated by whitespace",
+            }
+        }
+        let rank_start: u64 = sep
+        while rank_start < e && (bytes[rank_start] == 32u8 || bytes[rank_start] == 9u8) {
+            rank_start += 1u64
+        }
+        if rank_start >= e {
+            fail Error.InvalidBpeFormat {
+                line: line_no,
+                message: "missing rank after base64 token",
+            }
+        }
+        // Ensure no extra trailing tokens on the same line.
+        let check_ws: u64 = rank_start
+        while check_ws < e {
+            if bytes[check_ws] == 32u8 || bytes[check_ws] == 9u8 {
+                fail Error.InvalidBpeFormat {
+                    line: line_no,
+                    message: "unexpected extra field after rank",
+                }
+            }
+            check_ws += 1u64
+        }
+
+        let token_bytes: Vec<u8> = try {
+            std.enc.base64_decode_vec(bytes[s..sep], .Standard)?
+        } catch {
+            std.Malformed { at } =>
+                fail Error.InvalidBpeFormat {
+                    line: line_no,
+                    message: "invalid RFC 4648 base64 token at column ${at}",
+                },
+        }
+        if token_bytes.is_empty() {
+            fail Error.InvalidBpeFormat {
+                line: line_no,
+                message: "token bytes must not be empty",
+            }
+        }
+
+        let rank_str: view str = bpe_text[rank_start..e]
+        let rank_u64: u64 = try {
+            std.num.parse_u64(rank_str)?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } =>
+                fail Error.InvalidBpeFormat {
+                    line: line_no,
+                    message: "invalid integer rank '${rank_str}'",
+                },
+        }
+        if rank_u64 >= std.u32.MAX.to_u64() {
+            fail Error.InvalidBpeFormat {
+                line: line_no,
+                message: "rank ${rank_u64} exceeds maximum valid u32 rank",
+            }
+        }
+        entries.push((move token_bytes, rank_u64.to_u32()))
+    }
+    entries
+}
+
+/// Parse a `.tiktoken` BPE file's text directly into a deterministic `std.SecureMap<Vec<u8>, u32>`.
+///
+/// Rejects duplicate token byte sequences and duplicate rank values.
+pub fn parse_tiktoken_bpe(bpe_text: str) -> std.SecureMap<Vec<u8>, u32> fails { Error } {
+    let entries: Vec<(Vec<u8>, u32)> = parse_tiktoken_bpe_entries(bpe_text)?
+    let key: std.crypto.SipKey = deterministic_sip_key()
+    let ranks: std.SecureMap<Vec<u8>, u32> = std.SecureMap.with_key_and_capacity(key, entries.len())
+    let seen_ranks: std.SecureMap<u32, bool> = std.SecureMap.with_key_and_capacity(key, entries.len())
+    for pair in move entries {
+        let (tok, rank) = move pair
+        if ranks.index_of_slice_opt(tok.view_of()) is .Some(_) {
+            fail Error.InvalidVocabulary { message: "duplicate token byte entry in .tiktoken BPE table" }
+        }
+        if seen_ranks.contains(rank) {
+            fail Error.DuplicateRank { rank }
+        }
+        seen_ranks.insert(rank, true)
+        ranks.insert(move tok, rank)
+    }
+    ranks
+}
+
+/// Serialize a BPE mergeable rank table into canonical `.tiktoken` format (`<base64> <rank>\n`),
+/// sorted in ascending rank order, matching upstream `dump_tiktoken_bpe`.
+pub fn format_tiktoken_bpe(ranks: std.SecureMap<Vec<u8>, u32>) -> str {
+    let n: u64 = ranks.len()
+    if n == 0u64 { return "" }
+
+    let order: Vec<(u32, u64)> = Vec.with_capacity(n)
+    let vals: [u32] = ranks.values_view()
+    for i in 0u64..n {
+        order.push((vals[i], i))
+    }
+    order.sort_by { (a: (u32, u64), b: (u32, u64)) -> Ordering => Ord.cmp(a.0, b.0) }
+
+    let keys: [Vec<u8>] = ranks.keys_view()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n * 16u64)
+    for item in order {
+        let b64: str = std.enc.base64_str(keys[item.1].view_of(), .Standard)
+        out.push_str(b64)
+        out.push_byte(32u8)
+        out.push_u64(item.0.to_u64())
+        out.push_byte(10u8)
+    }
+    // Base64 digits, ASCII space, ASCII digits, and '\n' are strictly valid UTF-8.
+    out.into_str_lossy()
+}

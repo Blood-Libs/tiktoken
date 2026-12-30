@@ -1,0 +1,12 @@
+/// Pure Blood BPE tokenizer compatible with OpenAI `tiktoken` (`cl100k_base`, `o200k_base`,
+/// `p50k_base`, `r50k_base`, custom `.tiktoken` vocabularies, and pure-Blood BPE training).
+/// Zero capabilities (`caps: []`), zero `unsafe`, compatible with native, VM, and Wasm32.
+Package {
+    name: "tiktoken"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "regex", source: .Blood }
+    ]
+}

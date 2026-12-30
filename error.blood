@@ -1,0 +1,57 @@
+/// Error types for the `tiktoken` pure-Blood BPE tokenizer.
+namespace tiktoken
+
+/// Errors returned by vocabulary loading, encoding, decoding, preset lookup, and BPE training.
+@derive(Eq, Show)
+pub enum Error {
+    /// Text contained a special token that was not permitted by the caller's `SpecialPolicy`.
+    DisallowedSpecialToken { token: str },
+    /// A token rank was not found in either the mergeable vocabulary or special tokens table.
+    UnknownToken { token: u32 },
+    /// A single byte was missing from a partial custom vocabulary during fallible encoding.
+    UnknownByteToken { byte: u8 },
+    /// Decoded token bytes were not valid UTF-8 (in strict decoding or `decode_with_offsets`).
+    InvalidUtf8 { at: u64 },
+    /// A `.tiktoken` vocabulary line had invalid Base64, missing separator, or invalid integer rank.
+    InvalidBpeFormat { line: u64, message: str },
+    /// Two distinct tokens mapped to the same rank ID.
+    DuplicateRank { rank: u32 },
+    /// Invalid vocabulary configuration (e.g., reserved sentinel rank `u32.MAX` or empty special key).
+    InvalidVocabulary { message: str },
+    /// A `PreTokenizer.CustomRegex` pattern failed to compile or hit its execution budget.
+    InvalidRegex { message: str },
+    /// Unknown encoding preset name or OpenAI model name.
+    UnknownEncoding { name: str },
+    /// SHA-256 digest or explicit vocabulary count mismatch in `EncodingSpec.load_verified`.
+    ChecksumMismatch { expected: str, actual: str },
+    /// Invalid `vocab_size` argument to `train_bpe` (must be at least 256 for byte-level BPE).
+    InvalidVocabSize { vocab_size: u32, min_required: u32 },
+}
+
+/// Format an `Error` as a human-readable diagnostic message.
+pub fn Error.format(e: Error) -> str {
+    match e {
+        .DisallowedSpecialToken { token } =>
+            "encountered text corresponding to disallowed special token '${token}'",
+        .UnknownToken { token } =>
+            "unknown token for decoding: ${token}",
+        .UnknownByteToken { byte } =>
+            "byte value ${byte} is missing from BPE vocabulary",
+        .InvalidUtf8 { at } =>
+            "decoded bytes are not valid UTF-8 at byte offset ${at}",
+        .InvalidBpeFormat { line, message } =>
+            "invalid .tiktoken BPE format at line ${line}: ${message}",
+        .DuplicateRank { rank } =>
+            "duplicate token rank in vocabulary: ${rank}",
+        .InvalidVocabulary { message } =>
+            "invalid vocabulary: ${message}",
+        .InvalidRegex { message } =>
+            "invalid custom pre-tokenizer regex: ${message}",
+        .UnknownEncoding { name } =>
+            "unknown encoding or model name: '${name}'",
+        .ChecksumMismatch { expected, actual } =>
+            "vocabulary verification mismatch: expected ${expected}, got ${actual}",
+        .InvalidVocabSize { vocab_size, min_required } =>
+            "invalid vocab_size ${vocab_size}: must be at least ${min_required}",
+    }
+}

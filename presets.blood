@@ -1,0 +1,304 @@
+/// Official OpenAI `tiktoken` encoding presets (`gpt2`, `r50k_base`, `p50k_base`, `p50k_edit`,
+/// `cl100k_base`, `o200k_base`, `o200k_harmony`) and model-to-encoding lookup tables.
+///
+/// Mirrors `tiktoken_ext/openai_public.py` and `tiktoken/model.py` without bundling multi-megabyte
+/// vocabulary files in the package, keeping native and Wasm32 builds lightweight.
+namespace tiktoken
+
+/// Official special token string constants from `openai/tiktoken`.
+pub const ENDOFTEXT: str = "<|endoftext|>"
+pub const FIM_PREFIX: str = "<|fim_prefix|>"
+pub const FIM_MIDDLE: str = "<|fim_middle|>"
+pub const FIM_SUFFIX: str = "<|fim_suffix|>"
+pub const ENDOFPROMPT: str = "<|endofprompt|>"
+pub const STARTOFTEXT: str = "<|startoftext|>"
+
+/// Official `r50k_base` / `p50k_base` / `gpt2` pre-tokenization regex pattern.
+pub const R50K_PAT_STR: str = "'(?:[sdmt]|ll|ve|re)| ?\\p{L}++| ?\\p{N}++| ?[^\\s\\p{L}\\p{N}]++|\\s++$|\\s+(?!\\S)|\\s"
+
+/// Official `cl100k_base` pre-tokenization regex pattern.
+pub const CL100K_PAT_STR: str = "'(?i:[sdmt]|ll|ve|re)|[^\\r\\n\\p{L}\\p{N}]?+\\p{L}++|\\p{N}{1,3}+| ?[^\\s\\p{L}\\p{N}]++[\\r\\n]*+|\\s++$|\\s*[\\r\\n]|\\s+(?!\\S)|\\s"
+
+/// Official `o200k_base` / `o200k_harmony` pre-tokenization regex pattern.
+pub const O200K_PAT_STR: str = "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+
+/// Preset specification for an OpenAI `tiktoken` encoding, ready to load a `.tiktoken` file.
+@derive(Eq, Show)
+pub struct EncodingSpec {
+    /// Canonical encoding name (e.g. `"cl100k_base"`, `"o200k_base"`).
+    pub name: str,
+    /// Built-in pre-tokenizer strategy matching this encoding.
+    pub pretokenizer: PreTokenizer,
+    /// Official reference regex string for documentation or custom regex cross-checking.
+    pub pat_str: str,
+    /// Special tokens `(token_string, rank_id)` defined by this encoding.
+    pub special_tokens: Vec<(str, u32)>,
+    /// Expected total vocabulary size (`mergeable + special`) when fixed by upstream.
+    pub explicit_n_vocab: Option<u32>,
+    /// Official SHA-256 hex digest of the upstream `.tiktoken` vocabulary file, if applicable.
+    pub expected_sha256: Option<str>,
+}
+
+/// Official `gpt2` encoding specification (`r50k_base` rules, `n_vocab = 50257`).
+pub fn EncodingSpec.gpt2() -> EncodingSpec {
+    EncodingSpec {
+        name: "gpt2",
+        pretokenizer: .R50kBase,
+        pat_str: R50K_PAT_STR,
+        special_tokens: [(ENDOFTEXT, 50256u32)],
+        explicit_n_vocab: .Some(50257u32),
+        expected_sha256: .None,
+    }
+}
+
+/// Official `r50k_base` encoding specification (`n_vocab = 50257`).
+pub fn EncodingSpec.r50k_base() -> EncodingSpec {
+    EncodingSpec {
+        name: "r50k_base",
+        pretokenizer: .R50kBase,
+        pat_str: R50K_PAT_STR,
+        special_tokens: [(ENDOFTEXT, 50256u32)],
+        explicit_n_vocab: .Some(50257u32),
+        expected_sha256: .Some("306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930"),
+    }
+}
+
+/// Official `p50k_base` encoding specification (`n_vocab = 50281`).
+pub fn EncodingSpec.p50k_base() -> EncodingSpec {
+    EncodingSpec {
+        name: "p50k_base",
+        pretokenizer: .P50kBase,
+        pat_str: R50K_PAT_STR,
+        special_tokens: [(ENDOFTEXT, 50256u32)],
+        explicit_n_vocab: .Some(50281u32),
+        expected_sha256: .Some("94b5ca7dff4d00767bc256fdd1b27e5b17361d7b8a5f968547f9f23eb70d2069"),
+    }
+}
+
+/// Official `p50k_edit` encoding specification (adds fill-in-the-middle tokens `50281..=50283`).
+pub fn EncodingSpec.p50k_edit() -> EncodingSpec {
+    EncodingSpec {
+        name: "p50k_edit",
+        pretokenizer: .P50kBase,
+        pat_str: R50K_PAT_STR,
+        special_tokens: [
+            (ENDOFTEXT, 50256u32),
+            (FIM_PREFIX, 50281u32),
+            (FIM_MIDDLE, 50282u32),
+            (FIM_SUFFIX, 50283u32),
+        ],
+        explicit_n_vocab: .None,
+        expected_sha256: .Some("94b5ca7dff4d00767bc256fdd1b27e5b17361d7b8a5f968547f9f23eb70d2069"),
+    }
+}
+
+/// Official `cl100k_base` encoding specification (GPT-4, GPT-3.5-turbo, `text-embedding-3`).
+pub fn EncodingSpec.cl100k_base() -> EncodingSpec {
+    EncodingSpec {
+        name: "cl100k_base",
+        pretokenizer: .Cl100kBase,
+        pat_str: CL100K_PAT_STR,
+        special_tokens: [
+            (ENDOFTEXT, 100257u32),
+            (FIM_PREFIX, 100258u32),
+            (FIM_MIDDLE, 100259u32),
+            (FIM_SUFFIX, 100260u32),
+            (ENDOFPROMPT, 100276u32),
+        ],
+        explicit_n_vocab: .None,
+        expected_sha256: .Some("223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"),
+    }
+}
+
+/// Official `o200k_base` encoding specification (GPT-4o, GPT-4.1, GPT-5, o1, o3, o4-mini).
+pub fn EncodingSpec.o200k_base() -> EncodingSpec {
+    EncodingSpec {
+        name: "o200k_base",
+        pretokenizer: .O200kBase,
+        pat_str: O200K_PAT_STR,
+        special_tokens: [
+            (ENDOFTEXT, 199999u32),
+            (ENDOFPROMPT, 200018u32),
+        ],
+        explicit_n_vocab: .None,
+        expected_sha256: .Some("446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"),
+    }
+}
+
+/// Official `o200k_harmony` encoding specification (`gpt-oss-*` models, 1,090 special tokens).
+pub fn EncodingSpec.o200k_harmony() -> EncodingSpec {
+    let sp: Vec<(str, u32)> = Vec.with_capacity(1091u64)
+    sp.push((STARTOFTEXT, 199998u32))
+    sp.push((ENDOFTEXT, 199999u32))
+    sp.push(("<|reserved_200000|>", 200000u32))
+    sp.push(("<|reserved_200001|>", 200001u32))
+    sp.push(("<|return|>", 200002u32))
+    sp.push(("<|constrain|>", 200003u32))
+    sp.push(("<|reserved_200004|>", 200004u32))
+    sp.push(("<|channel|>", 200005u32))
+    sp.push(("<|start|>", 200006u32))
+    sp.push(("<|end|>", 200007u32))
+    sp.push(("<|message|>", 200008u32))
+    sp.push(("<|reserved_200009|>", 200009u32))
+    sp.push(("<|reserved_200010|>", 200010u32))
+    sp.push(("<|reserved_200011|>", 200011u32))
+    sp.push(("<|call|>", 200012u32))
+    // Note: in openai_public.py, `<|reserved_200018|>` shares rank 200018 with `<|endofprompt|>`;
+    // keeping `<|reserved_200018|>` preserves strict rank bijection in the decoder table.
+    for i in 200013u32..201088u32 {
+        sp.push(("<|reserved_${i}|>", i))
+    }
+    EncodingSpec {
+        name: "o200k_harmony",
+        pretokenizer: .O200kBase,
+        pat_str: O200K_PAT_STR,
+        special_tokens: move sp,
+        explicit_n_vocab: .None,
+        expected_sha256: .Some("446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"),
+    }
+}
+
+/// List all built-in OpenAI encoding preset names.
+pub fn list_encoding_names() -> Vec<str> {
+    [
+        "gpt2",
+        "r50k_base",
+        "p50k_base",
+        "p50k_edit",
+        "cl100k_base",
+        "o200k_base",
+        "o200k_harmony",
+    ]
+}
+
+/// Resolve an `EncodingSpec` by canonical encoding name (e.g. `"cl100k_base"`).
+pub fn EncodingSpec.for_name(name: str) -> EncodingSpec fails { Error } {
+    match name {
+        "gpt2" => EncodingSpec.gpt2(),
+        "r50k_base" => EncodingSpec.r50k_base(),
+        "p50k_base" => EncodingSpec.p50k_base(),
+        "p50k_edit" => EncodingSpec.p50k_edit(),
+        "cl100k_base" => EncodingSpec.cl100k_base(),
+        "o200k_base" => EncodingSpec.o200k_base(),
+        "o200k_harmony" => EncodingSpec.o200k_harmony(),
+        _ => fail Error.UnknownEncoding { name: name.clone() },
+    }
+}
+
+/// Map an OpenAI model name to its canonical encoding name, matching `tiktoken/model.py`.
+pub fn encoding_name_for_model(model_name: str) -> str fails { Error } {
+    // Exact matches (MODEL_TO_ENCODING).
+    match model_name {
+        "o1" | "o3" | "o4-mini" | "gpt-5" | "gpt-4.1" | "gpt-4o" => return "o200k_base",
+        "gpt-4"
+            | "gpt-3.5-turbo"
+            | "gpt-3.5"
+            | "gpt-35-turbo"
+            | "davinci-002"
+            | "babbage-002"
+            | "text-embedding-ada-002"
+            | "text-embedding-3-small"
+            | "text-embedding-3-large" => return "cl100k_base",
+        "text-davinci-003"
+            | "text-davinci-002"
+            | "code-davinci-002"
+            | "code-davinci-001"
+            | "code-cushman-002"
+            | "code-cushman-001"
+            | "davinci-codex"
+            | "cushman-codex" => return "p50k_base",
+        "text-davinci-edit-001" | "code-davinci-edit-001" => return "p50k_edit",
+        "text-davinci-001"
+            | "text-curie-001"
+            | "text-babbage-001"
+            | "text-ada-001"
+            | "davinci"
+            | "curie"
+            | "babbage"
+            | "ada"
+            | "text-similarity-davinci-001"
+            | "text-similarity-curie-001"
+            | "text-similarity-babbage-001"
+            | "text-similarity-ada-001"
+            | "text-search-davinci-doc-001"
+            | "text-search-curie-doc-001"
+            | "text-search-babbage-doc-001"
+            | "text-search-ada-doc-001"
+            | "code-search-babbage-code-001"
+            | "code-search-ada-code-001" => return "r50k_base",
+        "gpt2" | "gpt-2" => return "gpt2",
+        _ => (),
+    }
+
+    // Prefix matches (MODEL_PREFIX_TO_ENCODING, checked in upstream priority order).
+    if model_name.starts_with("o1-")
+        || model_name.starts_with("o3-")
+        || model_name.starts_with("o4-mini-")
+        || model_name.starts_with("gpt-5")
+        || model_name.starts_with("gpt-4.5-")
+        || model_name.starts_with("gpt-4.1-")
+        || model_name.starts_with("chatgpt-4o-")
+        || model_name.starts_with("gpt-4o-")
+        || model_name.starts_with("ft:gpt-4o")
+    {
+        return "o200k_base"
+    }
+    if model_name.starts_with("gpt-4-")
+        || model_name.starts_with("gpt-3.5-turbo-")
+        || model_name.starts_with("gpt-35-turbo-")
+        || model_name.starts_with("ft:gpt-4")
+        || model_name.starts_with("ft:gpt-3.5-turbo")
+        || model_name.starts_with("ft:davinci-002")
+        || model_name.starts_with("ft:babbage-002")
+    {
+        return "cl100k_base"
+    }
+    if model_name.starts_with("gpt-oss-") {
+        return "o200k_harmony"
+    }
+
+    fail Error.UnknownEncoding { name: model_name.clone() }
+}
+
+/// Resolve the `EncodingSpec` for an OpenAI model name (e.g. `"gpt-4o"`, `"gpt-4"`, `"o3"`).
+pub fn EncodingSpec.for_model(model_name: str) -> EncodingSpec fails { Error } {
+    let enc_name: str = encoding_name_for_model(model_name)?
+    EncodingSpec.for_name(enc_name)?
+}
+
+/// Load a `.tiktoken` BPE vocabulary string using this specification's pre-tokenizer and
+/// special tokens. Does not enforce `expected_sha256` or `explicit_n_vocab`, allowing
+/// subset/custom vocabularies for testing or domain specialization.
+pub fn EncodingSpec.load(spec: EncodingSpec, bpe_text: str) -> CoreBPE fails { Error } {
+    let enc_entries: Vec<(Vec<u8>, u32)> = parse_tiktoken_bpe_entries(bpe_text)?
+    build_core_bpe(
+        move enc_entries,
+        move spec.special_tokens.clone(),
+        spec.pretokenizer,
+        deterministic_sip_key(),
+    )?
+}
+
+/// Load a `.tiktoken` BPE vocabulary string while strictly verifying `expected_sha256`
+/// (via pure-Blood `std.crypto.sha256`) and `explicit_n_vocab` when defined on `spec`.
+pub fn EncodingSpec.load_verified(spec: EncodingSpec, bpe_text: str) -> CoreBPE fails { Error } {
+    if spec.expected_sha256 is .Some(want_hash) {
+        let raw: [u8] = bpe_text
+        let digest: [u8; 32] = std.crypto.sha256(raw)
+        let got_hash: str = std.enc.hex_32(digest)
+        if got_hash != want_hash {
+            fail Error.ChecksumMismatch { expected: want_hash.clone(), actual: move got_hash }
+        }
+    }
+    let bpe: CoreBPE = spec.load(bpe_text)?
+    if spec.explicit_n_vocab is .Some(want_n) {
+        let got_n: u64 = bpe.vocab_size()
+        if got_n != want_n.to_u64() {
+            fail Error.ChecksumMismatch {
+                expected: "n_vocab=${want_n}",
+                actual: "n_vocab=${got_n}",
+            }
+        }
+    }
+    bpe
+}

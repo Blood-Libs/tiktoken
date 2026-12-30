@@ -1,0 +1,663 @@
+/// Pre-tokenization scanners for OpenAI `tiktoken` encodings (`r50k_base`, `p50k_base`,
+/// `cl100k_base`, `o200k_base`), plus `CustomRegex`, `Whitespace`, and `Bytes` modes.
+///
+/// Built-in OpenAI pre-tokenizers run dedicated zero-allocation scanners over UTF-8 using
+/// Blood's UCD 16.0.0 General Category tables (`regex.ucd.decode_gc`) and `std.text.is_whitespace`
+/// with inline O(1) ASCII fast paths, preserving exact PCRE/fancy_regex lookahead and alternation
+/// priority without backtracking overhead.
+namespace tiktoken
+
+/// Pre-tokenization strategy used to split input text into pieces before byte-pair encoding.
+@derive(Eq, Show)
+pub enum PreTokenizer {
+    /// GPT-2 / `r50k_base` splitting rules (case-sensitive contractions, unlimited digit runs).
+    R50kBase,
+    /// `p50k_base` / `p50k_edit` splitting rules (equivalent pattern to `R50kBase`).
+    P50kBase,
+    /// GPT-4 / `text-embedding-3` `cl100k_base` splitting rules (case-insensitive contractions, `\p{N}{1,3}`).
+    Cl100kBase,
+    /// GPT-4o / o1 / o3 `o200k_base` / `o200k_harmony` splitting rules (cased Unicode splits, `\p{N}{1,3}`, `[\r\n/]*`).
+    O200kBase,
+    /// Arbitrary regex pattern compiled with Blood's pure PCRE engine (`regex.compile_pcre_with`).
+    CustomRegex(str),
+    /// Splits text into alternating runs of whitespace and non-whitespace Unicode scalars.
+    Whitespace,
+    /// Emits the entire non-empty input segment as a single piece with no pre-splitting.
+    Bytes,
+}
+
+/// Half-open byte span `[lo..hi)` of a single pre-tokenized piece within an input string.
+@derive(Copy, Eq, Show)
+pub struct PieceSpan {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+/// Compiled pre-tokenizer stored inside `CoreBPE` so `CustomRegex` is compiled once up front.
+priv enum CompiledPreTokenizer {
+    R50kBase,
+    Cl100kBase,
+    O200kBase,
+    CustomPcre(regex.PcreMatcher),
+    Whitespace,
+    Bytes,
+}
+
+/// Compile a `PreTokenizer` specification once for repeated zero-reparse execution.
+priv fn compile_pretokenizer(pt: PreTokenizer) -> CompiledPreTokenizer fails { Error } {
+    match pt {
+        .R50kBase | .P50kBase => CompiledPreTokenizer.R50kBase,
+        .Cl100kBase => CompiledPreTokenizer.Cl100kBase,
+        .O200kBase => CompiledPreTokenizer.O200kBase,
+        .Whitespace => CompiledPreTokenizer.Whitespace,
+        .Bytes => CompiledPreTokenizer.Bytes,
+        .CustomRegex(pat) => {
+            if pat.is_empty() {
+                fail Error.InvalidRegex { message: "pattern must not be empty" }
+            }
+            let opts: regex.PcreOptions = regex.PcreOptions { need_captures: false }
+            let m: regex.PcreMatcher = try {
+                regex.compile_pcre_with(pat, opts)?
+            } catch {
+                regex.Refused { from, to, why } =>
+                    fail Error.InvalidRegex { message: "${why} (bytes ${from}..${to})" },
+            }
+            CompiledPreTokenizer.CustomPcre(move m)
+        },
+    }
+}
+
+// ====================
+// Unicode General Category Classification (UCD 16.0.0)
+// ====================
+
+/// Packed UCD 16.0.0 General Category table evaluated once at compile time.
+/// Each entry encodes `lo | (hi << 21) | (cid << 42)` where `cid` is:
+/// 0=Lu, 1=Ll, 2=Lt, 3=Lm, 4=Lo, 5=Mn, 6=Mc, 7=Me, 8=Nd, 9=Nl, 10=No, ..., 29=Cn.
+priv const UCD_GC_TABLE: buf<u64> = regex.ucd.decode_gc()
+
+priv const CP_MASK: u64 = (1u64 << 21u64) - 1u64
+priv const CID_CN: u64 = 29u64
+
+/// Binary search the sorted half-open UCD 16.0.0 General Category table for non-ASCII scalar `cp`.
+@inline
+priv fn unicode_gc_id(cp: u32) -> u64 {
+    let target: u64 = cp.to_u64()
+    let lo: u64 = 0u64
+    let hi: u64 = UCD_GC_TABLE.len()
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        let entry: u64 = UCD_GC_TABLE[mid]
+        let r_lo: u64 = entry & CP_MASK
+        let r_hi: u64 = (entry >> 21u64) & CP_MASK
+        if target < r_lo {
+            hi = mid
+        } else if target >= r_hi {
+            lo = mid + 1u64
+        } else {
+            return (entry >> 42u64) & 31u64
+        }
+    }
+    CID_CN
+}
+
+/// Unicode `\p{L}` (`Lu | Ll | Lt | Lm | Lo`).
+@inline
+priv fn is_unicode_letter(cp: u32) -> bool {
+    if cp < 128u32 {
+        return (cp >= 65u32 && cp <= 90u32) || (cp >= 97u32 && cp <= 122u32)
+    }
+    unicode_gc_id(cp) <= 4u64
+}
+
+/// Unicode `\p{N}` (`Nd | Nl | No`).
+@inline
+priv fn is_unicode_number(cp: u32) -> bool {
+    if cp < 128u32 {
+        return cp >= 48u32 && cp <= 57u32
+    }
+    let cid: u64 = unicode_gc_id(cp)
+    cid >= 8u64 && cid <= 10u64
+}
+
+/// Unicode `\s` (`White_Space`).
+@inline
+priv fn is_unicode_space(cp: u32) -> bool {
+    std.text.is_whitespace(std.text.Char(cp))
+}
+
+/// `o200k_base` upper/title/modifier/other-letter/mark class: `[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]`.
+@inline
+priv fn is_o200k_upper(cp: u32) -> bool {
+    if cp < 128u32 {
+        return cp >= 65u32 && cp <= 90u32
+    }
+    let cid: u64 = unicode_gc_id(cp)
+    cid <= 7u64 && cid != 1u64
+}
+
+/// `o200k_base` lower/modifier/other-letter/mark class: `[\p{Ll}\p{Lm}\p{Lo}\p{M}]`.
+@inline
+priv fn is_o200k_lower(cp: u32) -> bool {
+    if cp < 128u32 {
+        return cp >= 97u32 && cp <= 122u32
+    }
+    let cid: u64 = unicode_gc_id(cp)
+    cid == 1u64 || (cid >= 3u64 && cid <= 7u64)
+}
+
+/// Decode one scalar at byte offset `pos < lim` in `text`, returning `(codepoint, byte_len)`.
+@inline
+priv fn next_scalar(text: str, pos: u64, lim: u64) -> (u32, u64) {
+    let b0: u8 = text.byte(pos)
+    if b0 < 128u8 {
+        return (b0.to_u32(), 1u64)
+    }
+    let d: std.text.Decoded = std.text.decode_char_bounded(text, pos, lim)
+    let cp: u32 = d.c
+    (cp, d.len)
+}
+
+/// Lowercase an ASCII letter byte; non-ASCII-uppercase bytes are returned unchanged.
+@inline
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Match `'(?:[sdmt]|ll|ve|re)` case-sensitively at `pos`, returning end offset or `0` on miss.
+@inline
+priv fn match_contraction_cs(text: str, pos: u64, lim: u64) -> u64 {
+    if pos + 2u64 > lim || text.byte(pos) != 39u8 { return 0u64 }
+    let b1: u8 = text.byte(pos + 1u64)
+    if b1 == 115u8 || b1 == 100u8 || b1 == 109u8 || b1 == 116u8 {
+        return pos + 2u64
+    }
+    if pos + 3u64 <= lim {
+        let b2: u8 = text.byte(pos + 2u64)
+        if (b1 == 108u8 && b2 == 108u8)
+            || (b1 == 118u8 && b2 == 101u8)
+            || (b1 == 114u8 && b2 == 101u8)
+        {
+            return pos + 3u64
+        }
+    }
+    0u64
+}
+
+/// Match `'(?i:[sdmt]|ll|ve|re)` case-insensitively at `pos`, returning end offset or `0` on miss.
+@inline
+priv fn match_contraction_ci(text: str, pos: u64, lim: u64) -> u64 {
+    if pos + 2u64 > lim || text.byte(pos) != 39u8 { return 0u64 }
+    let b1: u8 = text.byte(pos + 1u64)
+    if b1 < 128u8 {
+        let l1: u8 = ascii_lower(b1)
+        if l1 == 115u8 || l1 == 100u8 || l1 == 109u8 || l1 == 116u8 {
+            return pos + 2u64
+        }
+        if pos + 3u64 <= lim {
+            let b2: u8 = text.byte(pos + 2u64)
+            if b2 < 128u8 {
+                let l2: u8 = ascii_lower(b2)
+                if (l1 == 108u8 && l2 == 108u8)
+                    || (l1 == 118u8 && l2 == 101u8)
+                    || (l1 == 114u8 && l2 == 101u8)
+                {
+                    return pos + 3u64
+                }
+            }
+        }
+    } else {
+        // Unicode simple case-folding: U+017F (LATIN SMALL LETTER LONG S, UTF-8 0xC5 0xBF) folds to 's'.
+        let (cp1, w1) = next_scalar(text, pos + 1u64, lim)
+        if cp1 == 0x017Fu32 {
+            return pos + 1u64 + w1
+        }
+    }
+    0u64
+}
+
+// ====================
+// Native Scanner 1: r50k_base / p50k_base / gpt2
+// Pattern: '(?:[sdmt]|ll|ve|re)| ?\p{L}++| ?\p{N}++| ?[^\s\p{L}\p{N}]++|\s++$|\s+(?!\S)|\s
+// ====================
+
+priv fn next_span_r50k(text: str, pos: u64, lim: u64) -> u64 {
+    // Branch 1: '(?:[sdmt]|ll|ve|re)
+    let c_end: u64 = match_contraction_cs(text, pos, lim)
+    if c_end > 0u64 { return c_end }
+
+    let (c0, w0) = next_scalar(text, pos, lim)
+    let is_sp: bool = c0 == 32u32
+
+    // Determine the lead scalar after optional single ASCII space ' '.
+    let after_sp: u64 = pos + w0
+    let lead_pos: u64 = if is_sp && after_sp < lim { after_sp } else { pos }
+    let (lc, lw) = if is_sp && after_sp < lim { next_scalar(text, after_sp, lim) } else { (c0, w0) }
+
+    // Branch 2:  ?\p{L}++
+    if is_unicode_letter(lc) {
+        let p: u64 = lead_pos + lw
+        while p < lim {
+            let (cp, w) = next_scalar(text, p, lim)
+            if !is_unicode_letter(cp) { break }
+            p += w
+        }
+        return p
+    }
+
+    // Branch 3:  ?\p{N}++
+    if is_unicode_number(lc) {
+        let p: u64 = lead_pos + lw
+        while p < lim {
+            let (cp, w) = next_scalar(text, p, lim)
+            if !is_unicode_number(cp) { break }
+            p += w
+        }
+        return p
+    }
+
+    // Branch 4:  ?[^\s\p{L}\p{N}]++
+    if !is_unicode_space(lc) {
+        let p: u64 = lead_pos + lw
+        while p < lim {
+            let (cp, w) = next_scalar(text, p, lim)
+            if is_unicode_space(cp) || is_unicode_letter(cp) || is_unicode_number(cp) { break }
+            p += w
+        }
+        return p
+    }
+
+    // Branches 5, 6, 7: \s++$|\s+(?!\S)|\s
+    // Here c0 is guaranteed to be \s.
+    let p: u64 = pos + w0
+    let prev_ws: u64 = pos
+    let ws_count: u64 = 1u64
+    while p < lim {
+        let (cp, w) = next_scalar(text, p, lim)
+        if !is_unicode_space(cp) { break }
+        prev_ws = p
+        p += w
+        ws_count += 1u64
+    }
+    if p == lim {
+        // \s++$
+        return p
+    }
+    if ws_count >= 2u64 {
+        // \s+(?!\S): keep all whitespace except the final scalar before \S.
+        return prev_ws
+    }
+    // Single \s followed by \S.
+    p
+}
+
+// ====================
+// Native Scanner 2: cl100k_base
+// Pattern: '(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}++|\p{N}{1,3}+| ?[^\s\p{L}\p{N}]++[\r\n]*+|\s++$|\s*[\r\n]|\s+(?!\S)|\s
+// ====================
+
+priv fn next_span_cl100k(text: str, pos: u64, lim: u64) -> u64 {
+    // Branch 1: '(?i:[sdmt]|ll|ve|re)
+    let c_end: u64 = match_contraction_ci(text, pos, lim)
+    if c_end > 0u64 { return c_end }
+
+    let (c0, w0) = next_scalar(text, pos, lim)
+
+    // Branch 2: [^\r\n\p{L}\p{N}]?+\p{L}++
+    if is_unicode_letter(c0) {
+        let p: u64 = pos + w0
+        while p < lim {
+            let (cp, w) = next_scalar(text, p, lim)
+            if !is_unicode_letter(cp) { break }
+            p += w
+        }
+        return p
+    }
+    if c0 != 13u32 && c0 != 10u32 && !is_unicode_number(c0) {
+        let p1: u64 = pos + w0
+        if p1 < lim {
+            let (c1, w1) = next_scalar(text, p1, lim)
+            if is_unicode_letter(c1) {
+                let p: u64 = p1 + w1
+                while p < lim {
+                    let (cp, w) = next_scalar(text, p, lim)
+                    if !is_unicode_letter(cp) { break }
+                    p += w
+                }
+                return p
+            }
+        }
+    }
+
+    // Branch 3: \p{N}{1,3}+
+    if is_unicode_number(c0) {
+        let p: u64 = pos + w0
+        let count: u64 = 1u64
+        while p < lim && count < 3u64 {
+            let (cp, w) = next_scalar(text, p, lim)
+            if !is_unicode_number(cp) { break }
+            p += w
+            count += 1u64
+        }
+        return p
+    }
+
+    // Branch 4:  ?[^\s\p{L}\p{N}]++[\r\n]*+
+    let b4_start: u64 = pos
+    let b4_ok: bool = false
+    if c0 == 32u32 {
+        let p1: u64 = pos + w0
+        if p1 < lim {
+            let (c1, w1) = next_scalar(text, p1, lim)
+            if !is_unicode_space(c1) && !is_unicode_letter(c1) && !is_unicode_number(c1) {
+                b4_start = p1 + w1
+                b4_ok = true
+            }
+        }
+    } else if !is_unicode_space(c0) {
+        // c0 is already known not to be \p{L} or \p{N}.
+        b4_start = pos + w0
+        b4_ok = true
+    }
+    if b4_ok {
+        let p: u64 = b4_start
+        while p < lim {
+            let (cp, w) = next_scalar(text, p, lim)
+            if is_unicode_space(cp) || is_unicode_letter(cp) || is_unicode_number(cp) { break }
+            p += w
+        }
+        while p < lim {
+            let b: u8 = text.byte(p)
+            if b != 13u8 && b != 10u8 { break }
+            p += 1u64
+        }
+        return p
+    }
+
+    // Branches 5, 6, 7, 8: \s++$|\s*[\r\n]|\s+(?!\S)|\s
+    let p: u64 = pos + w0
+    let prev_ws: u64 = pos
+    let ws_count: u64 = 1u64
+    let last_nl_end: u64 = if c0 == 13u32 || c0 == 10u32 { p } else { 0u64 }
+    while p < lim {
+        let (cp, w) = next_scalar(text, p, lim)
+        if !is_unicode_space(cp) { break }
+        prev_ws = p
+        p += w
+        ws_count += 1u64
+        if cp == 13u32 || cp == 10u32 {
+            last_nl_end = p
+        }
+    }
+    // Branch 5: \s++$
+    if p == lim { return p }
+    // Branch 6: \s*[\r\n]
+    if last_nl_end > 0u64 { return last_nl_end }
+    // Branch 7: \s+(?!\S)
+    if ws_count >= 2u64 { return prev_ws }
+    // Branch 8: \s
+    p
+}
+
+// ====================
+// Native Scanner 3: o200k_base / o200k_harmony
+// Branches:
+//   1: [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?
+//   2: [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?
+//   3: \p{N}{1,3}
+//   4:  ?[^\s\p{L}\p{N}]+[\r\n/]*
+//   5: \s*[\r\n]+
+//   6: \s+(?!\S)
+//   7: \s+
+// ====================
+
+/// Match `U* L+ C?` starting at `start` with exact greedy backtracking semantics; returns end offset or 0.
+priv fn o200k_match_u_star_l_plus(text: str, start: u64, lim: u64) -> u64 {
+    if start >= lim { return 0u64 }
+    let p: u64 = start
+    let last_l_end: u64 = 0u64
+    // Greedily consume U* while remembering the rightmost scalar that also belongs to L (U ∩ L).
+    while p < lim {
+        let (cp, w) = next_scalar(text, p, lim)
+        if !is_o200k_upper(cp) { break }
+        p += w
+        if is_o200k_lower(cp) {
+            last_l_end = p
+        }
+    }
+    // Check if L+ can start directly at p (without backtracking U*).
+    if p < lim {
+        let (cp, w) = next_scalar(text, p, lim)
+        if is_o200k_lower(cp) {
+            p += w
+            while p < lim {
+                let (cp2, w2) = next_scalar(text, p, lim)
+                if !is_o200k_lower(cp2) { break }
+                p += w2
+            }
+            let c_end: u64 = match_contraction_ci(text, p, lim)
+            return if c_end > 0u64 { c_end } else { p }
+        }
+    }
+    // Otherwise U* backtracks to the rightmost char in U ∩ L so L+ matches that char.
+    if last_l_end > 0u64 {
+        let c_end: u64 = match_contraction_ci(text, last_l_end, lim)
+        return if c_end > 0u64 { c_end } else { last_l_end }
+    }
+    0u64
+}
+
+/// Match `U+ L* C?` starting at `start`; returns end offset or 0.
+priv fn o200k_match_u_plus_l_star(text: str, start: u64, lim: u64) -> u64 {
+    if start >= lim { return 0u64 }
+    let (c0, w0) = next_scalar(text, start, lim)
+    if !is_o200k_upper(c0) { return 0u64 }
+    let p: u64 = start + w0
+    while p < lim {
+        let (cp, w) = next_scalar(text, p, lim)
+        if !is_o200k_upper(cp) { break }
+        p += w
+    }
+    while p < lim {
+        let (cp, w) = next_scalar(text, p, lim)
+        if !is_o200k_lower(cp) { break }
+        p += w
+    }
+    let c_end: u64 = match_contraction_ci(text, p, lim)
+    if c_end > 0u64 { c_end } else { p }
+}
+
+priv fn next_span_o200k(text: str, pos: u64, lim: u64) -> u64 {
+    let (c0, w0) = next_scalar(text, pos, lim)
+    let is_prefix_p: bool = c0 != 13u32 && c0 != 10u32 && !is_unicode_letter(c0) && !is_unicode_number(c0)
+
+    // Branch 1: P? U* L+ C?
+    if is_prefix_p {
+        let m1a: u64 = o200k_match_u_star_l_plus(text, pos + w0, lim)
+        if m1a > 0u64 { return m1a }
+    }
+    let m1b: u64 = o200k_match_u_star_l_plus(text, pos, lim)
+    if m1b > 0u64 { return m1b }
+
+    // Branch 2: P? U+ L* C?
+    if is_prefix_p {
+        let m2a: u64 = o200k_match_u_plus_l_star(text, pos + w0, lim)
+        if m2a > 0u64 { return m2a }
+    }
+    let m2b: u64 = o200k_match_u_plus_l_star(text, pos, lim)
+    if m2b > 0u64 { return m2b }
+
+    // Branch 3: \p{N}{1,3}
+    if is_unicode_number(c0) {
+        let p: u64 = pos + w0
+        let count: u64 = 1u64
+        while p < lim && count < 3u64 {
+            let (cp, w) = next_scalar(text, p, lim)
+            if !is_unicode_number(cp) { break }
+            p += w
+            count += 1u64
+        }
+        return p
+    }
+
+    // Branch 4:  ?[^\s\p{L}\p{N}]+[\r\n/]*
+    let b4_start: u64 = pos
+    let b4_ok: bool = false
+    if c0 == 32u32 {
+        let p1: u64 = pos + w0
+        if p1 < lim {
+            let (c1, w1) = next_scalar(text, p1, lim)
+            if !is_unicode_space(c1) && !is_unicode_letter(c1) && !is_unicode_number(c1) {
+                b4_start = p1 + w1
+                b4_ok = true
+            }
+        }
+    } else if !is_unicode_space(c0) {
+        b4_start = pos + w0
+        b4_ok = true
+    }
+    if b4_ok {
+        let p: u64 = b4_start
+        while p < lim {
+            let (cp, w) = next_scalar(text, p, lim)
+            if is_unicode_space(cp) || is_unicode_letter(cp) || is_unicode_number(cp) { break }
+            p += w
+        }
+        while p < lim {
+            let b: u8 = text.byte(p)
+            if b != 13u8 && b != 10u8 && b != 47u8 { break }
+            p += 1u64
+        }
+        return p
+    }
+
+    // Branches 5, 6, 7: \s*[\r\n]+|\s+(?!\S)|\s+
+    let p: u64 = pos + w0
+    let prev_ws: u64 = pos
+    let ws_count: u64 = 1u64
+    let last_nl_end: u64 = if c0 == 13u32 || c0 == 10u32 { p } else { 0u64 }
+    while p < lim {
+        let (cp, w) = next_scalar(text, p, lim)
+        if !is_unicode_space(cp) { break }
+        prev_ws = p
+        p += w
+        ws_count += 1u64
+        if cp == 13u32 || cp == 10u32 {
+            last_nl_end = p
+        }
+    }
+    // Branch 5: \s*[\r\n]+
+    if last_nl_end > 0u64 { return last_nl_end }
+    // Branch 6: \s+(?!\S) — matches all whitespace if at EOF, or all but the last before \S.
+    if p == lim { return p }
+    if ws_count >= 2u64 { return prev_ws }
+    // Branch 7: \s+
+    p
+}
+
+// ====================
+// Simple Pre-Tokenizers & Compiled Dispatch
+// ====================
+
+priv fn next_span_whitespace(text: str, pos: u64, lim: u64) -> u64 {
+    let (c0, w0) = next_scalar(text, pos, lim)
+    let want_ws: bool = is_unicode_space(c0)
+    let p: u64 = pos + w0
+    while p < lim {
+        let (cp, w) = next_scalar(text, p, lim)
+        if is_unicode_space(cp) != want_ws { break }
+        p += w
+    }
+    p
+}
+
+/// Emit all pre-tokenized `[lo..hi)` spans inside `text[start..end]` to `out`.
+priv fn collect_spans_compiled(
+    cpt: CompiledPreTokenizer,
+    text: str,
+    start: u64,
+    end: u64,
+    mut out: Vec<PieceSpan>,
+) {
+    if start >= end { return }
+    match cpt {
+        .R50kBase => {
+            let pos: u64 = start
+            while pos < end {
+                let next: u64 = next_span_r50k(text, pos, end)
+                let step: u64 = if next > pos { next } else { pos + 1u64 }
+                out.push(PieceSpan { lo: pos, hi: step })
+                pos = step
+            }
+        },
+        .Cl100kBase => {
+            let pos: u64 = start
+            while pos < end {
+                let next: u64 = next_span_cl100k(text, pos, end)
+                let step: u64 = if next > pos { next } else { pos + 1u64 }
+                out.push(PieceSpan { lo: pos, hi: step })
+                pos = step
+            }
+        },
+        .O200kBase => {
+            let pos: u64 = start
+            while pos < end {
+                let next: u64 = next_span_o200k(text, pos, end)
+                let step: u64 = if next > pos { next } else { pos + 1u64 }
+                out.push(PieceSpan { lo: pos, hi: step })
+                pos = step
+            }
+        },
+        .Whitespace => {
+            let pos: u64 = start
+            while pos < end {
+                let next: u64 = next_span_whitespace(text, pos, end)
+                let step: u64 = if next > pos { next } else { pos + 1u64 }
+                out.push(PieceSpan { lo: pos, hi: step })
+                pos = step
+            }
+        },
+        .Bytes => {
+            out.push(PieceSpan { lo: start, hi: end })
+        },
+        .CustomPcre(m) => {
+            let slice_view: view str = text[start..end]
+            let hay: [u8] = slice_view
+            let sc: regex.PcreScratch = m.scratch()
+            let pos: u64 = 0u64
+            let hay_len: u64 = hay.len
+            while pos < hay_len {
+                let hit: Option<regex.Span> = m.find_at_scratch(hay, pos, mut sc)
+                let .Some(sp) = hit else { break }
+                if sp.hi > sp.lo {
+                    out.push(PieceSpan { lo: start + sp.lo, hi: start + sp.hi })
+                    pos = sp.hi
+                } else {
+                    // Advance past empty match by one UTF-8 scalar to prevent infinite loops.
+                    let (_, w) = next_scalar(text, start + sp.hi, end)
+                    let adv: u64 = if w > 0u64 { w } else { 1u64 }
+                    pos = sp.hi + adv
+                }
+            }
+        },
+    }
+}
+
+/// Split `text` into half-open UTF-8 byte spans using `pt`.
+pub fn PreTokenizer.split_spans(pt: PreTokenizer, text: str) -> Vec<PieceSpan> fails { Error } {
+    let cpt: CompiledPreTokenizer = compile_pretokenizer(pt)?
+    let out: Vec<PieceSpan> = []
+    collect_spans_compiled(cpt, text, 0u64, text.len(), mut out)
+    out
+}
+
+/// Split `text` into owned piece strings using `pt`.
+pub fn PreTokenizer.split(pt: PreTokenizer, text: str) -> Vec<str> fails { Error } {
+    let spans: Vec<PieceSpan> = pt.split_spans(text)?
+    let out: Vec<str> = Vec.with_capacity(spans.len())
+    for sp in spans {
+        let piece: str = text[sp.lo..sp.hi].clone()
+        out.push(move piece)
+    }
+    out
+}

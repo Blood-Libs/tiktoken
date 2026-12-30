@@ -1,0 +1,1052 @@
+/// `CoreBPE` tokenizer implementation, special token policy engine, decoding with UTF-8
+/// character offsets, unstable completion enumeration, and LLM context-window helpers.
+namespace tiktoken
+
+/// Controls which registered special tokens are encoded as special tokens during `CoreBPE.encode`.
+@derive(Eq, Show)
+pub enum SpecialPolicy {
+    /// Permit no special tokens; encountering any registered special token fails `DisallowedSpecialToken`.
+    None,
+    /// Permit all registered special tokens and encode them as their special token IDs.
+    All,
+    /// Permit only the listed special token strings; other registered special tokens fail `DisallowedSpecialToken`.
+    Set(Vec<str>),
+}
+
+/// Controls which special tokens trigger `Error.DisallowedSpecialToken` in `encode_with_policies`.
+@derive(Eq, Show)
+pub enum DisallowedPolicy {
+    /// Fail if any registered special token outside `allowed_special` appears (default for `encode`).
+    All,
+    /// Never fail on special tokens; non-allowed special tokens are encoded as ordinary text.
+    None,
+    /// Fail only if one of the listed strings (outside `allowed_special`) appears in text.
+    Set(Vec<str>),
+}
+
+// ====================
+// Special Token Byte Trie (O(N) scan with 256-bit first-byte filter)
+// ====================
+
+priv const TRIE_NO_ENTRY: u32 = std.u32.MAX
+
+@derive(Copy)
+priv struct TrieEdge {
+    byte: u8,
+    next: u32,
+}
+
+priv struct TrieNode {
+    edges: Vec<TrieEdge>,
+    entry_idx: u32,
+}
+
+/// Deterministic byte trie + 256-bit first-byte mask over all registered special tokens.
+/// Scans arbitrary text in `O(N)` regardless of whether 1 or 1,090 special tokens are registered.
+priv struct SpecialMatcher {
+    first_mask: [u64; 4],
+    nodes: Vec<TrieNode>,
+    tokens: Vec<str>,
+    ranks: Vec<u32>,
+}
+
+priv fn build_special_matcher(special_map: std.SecureMap<str, u32>) -> SpecialMatcher {
+    let first_mask: [u64; 4] = [0u64; 4]
+    let nodes: Vec<TrieNode> = [TrieNode { edges: [], entry_idx: TRIE_NO_ENTRY }]
+    let keys: [str] = special_map.keys_view()
+    let vals: [u32] = special_map.values_view()
+    let n: u64 = keys.len
+    let tokens: Vec<str> = Vec.with_capacity(n)
+    let ranks: Vec<u32> = Vec.with_capacity(n)
+
+    for i in 0u64..n {
+        let tok: str = keys[i].clone()
+        let rank: u32 = vals[i]
+        let idx: u32 = i.to_u32()
+        if !tok.is_empty() {
+            let b0: u64 = tok.byte(0u64).to_u64()
+            first_mask[b0 >> 6u64] = first_mask[b0 >> 6u64] | (1u64 << (b0 & 63u64))
+
+            let cur: u64 = 0u64
+            let tlen: u64 = tok.len()
+            for j in 0u64..tlen {
+                let b: u8 = tok.byte(j)
+                let found: u64 = std.u64.MAX
+                let elen: u64 = nodes[cur].edges.len()
+                for ei in 0u64..elen {
+                    if nodes[cur].edges[ei].byte == b {
+                        found = nodes[cur].edges[ei].next.to_u64()
+                        break
+                    }
+                }
+                if found != std.u64.MAX {
+                    cur = found
+                } else {
+                    let new_id: u32 = nodes.len().to_u32()
+                    nodes.push(TrieNode { edges: [], entry_idx: TRIE_NO_ENTRY })
+                    nodes[cur].edges.push(TrieEdge { byte: b, next: new_id })
+                    cur = new_id.to_u64()
+                }
+            }
+            nodes[cur].entry_idx = idx
+        }
+        tokens.push(move tok)
+        ranks.push(rank)
+    }
+
+    SpecialMatcher { first_mask, nodes, tokens, ranks }
+}
+
+@inline
+priv fn special_first_hit(mask: [u64; 4], b: u8) -> bool {
+    let u: u64 = b.to_u64()
+    (mask[u >> 6u64] & (1u64 << (u & 63u64))) != 0u64
+}
+
+@inline
+priv fn trie_step(nodes: Vec<TrieNode>, cur: u64, b: u8) -> u64 {
+    let edges: [TrieEdge] = nodes[cur].edges.view_of()
+    for i in 0u64..edges.len {
+        if edges[i].byte == b {
+            return edges[i].next.to_u64()
+        }
+    }
+    std.u64.MAX
+}
+
+/// Find the earliest occurrence at or after `from` of any special token where `flags[idx]` is true.
+/// At a given start byte, prefers the longest matching flagged token.
+priv fn find_next_flagged_special(
+    sm: SpecialMatcher,
+    text: str,
+    from: u64,
+    flags: [bool],
+) -> Option<(u64, u64, u32)> {
+    let n: u64 = text.len()
+    if sm.tokens.is_empty() || from >= n { return .None }
+    let pos: u64 = from
+    while pos < n {
+        let b0: u8 = text.byte(pos)
+        if special_first_hit(sm.first_mask, b0) {
+            let cur: u64 = 0u64
+            let j: u64 = pos
+            let best_end: u64 = 0u64
+            let best_idx: u32 = TRIE_NO_ENTRY
+            while j < n {
+                let nxt: u64 = trie_step(sm.nodes, cur, text.byte(j))
+                if nxt == std.u64.MAX { break }
+                cur = nxt
+                j += 1u64
+                let eid: u32 = sm.nodes[cur].entry_idx
+                if eid != TRIE_NO_ENTRY && flags[eid.to_u64()] {
+                    best_end = j
+                    best_idx = eid
+                }
+            }
+            if best_idx != TRIE_NO_ENTRY {
+                return .Some((pos, best_end, sm.ranks[best_idx.to_u64()]))
+            }
+        }
+        pos += 1u64
+    }
+    .None
+}
+
+/// Find the first disallowed special token appearing anywhere in `text`, if any.
+priv fn find_first_disallowed(
+    sm: SpecialMatcher,
+    text: str,
+    flags: [bool],
+) -> Option<str> {
+    let n: u64 = text.len()
+    if sm.tokens.is_empty() || n == 0u64 { return .None }
+    let pos: u64 = 0u64
+    while pos < n {
+        let b0: u8 = text.byte(pos)
+        if special_first_hit(sm.first_mask, b0) {
+            let cur: u64 = 0u64
+            let j: u64 = pos
+            let best_idx: u32 = TRIE_NO_ENTRY
+            while j < n {
+                let nxt: u64 = trie_step(sm.nodes, cur, text.byte(j))
+                if nxt == std.u64.MAX { break }
+                cur = nxt
+                j += 1u64
+                let eid: u32 = sm.nodes[cur].entry_idx
+                if eid != TRIE_NO_ENTRY && flags[eid.to_u64()] {
+                    best_idx = eid
+                }
+            }
+            if best_idx != TRIE_NO_ENTRY {
+                return .Some(sm.tokens[best_idx.to_u64()].clone())
+            }
+        }
+        pos += 1u64
+    }
+    .None
+}
+
+// ====================
+// CoreBPE Struct and Constructors
+// ====================
+
+/// High-speed Byte-Pair Encoding tokenizer compatible with OpenAI `tiktoken`.
+///
+/// Stores deterministic SipHash-backed `std.SecureMap` tables for O(1) zero-copy byte-slice
+/// lookups, a compiled pre-tokenizer, an O(N) special-token byte trie, and lexicographically
+/// sorted token bytes for `token_byte_values` and `encode_with_unstable`.
+pub struct CoreBPE {
+    priv encoder: std.SecureMap<Vec<u8>, u32>,
+    priv special_tokens_encoder: std.SecureMap<str, u32>,
+    priv decoder: std.SecureMap<u32, Vec<u8>>,
+    priv special_tokens_decoder: std.SecureMap<u32, Vec<u8>>,
+    priv pretokenizer_spec: PreTokenizer,
+    priv pretokenizer: CompiledPreTokenizer,
+    priv special_matcher: SpecialMatcher,
+    priv sorted_token_bytes: Vec<Vec<u8>>,
+    priv max_token_val: u32,
+    priv has_tokens: bool,
+}
+
+/// Internal builder shared by all `CoreBPE` constructors.
+priv fn build_core_bpe(
+    move encoder_entries: Vec<(Vec<u8>, u32)>,
+    move special_entries: Vec<(str, u32)>,
+    pretokenizer: PreTokenizer,
+    key: std.crypto.SipKey,
+) -> CoreBPE fails { Error } {
+    let compiled_pt: CompiledPreTokenizer = compile_pretokenizer(pretokenizer)?
+
+    let enc_cap: u64 = encoder_entries.len()
+    let sp_cap: u64 = special_entries.len()
+
+    let encoder: std.SecureMap<Vec<u8>, u32> = std.SecureMap.with_key_and_capacity(key, enc_cap)
+    let decoder: std.SecureMap<u32, Vec<u8>> = std.SecureMap.with_key_and_capacity(key, enc_cap)
+    let special_enc: std.SecureMap<str, u32> = std.SecureMap.with_key_and_capacity(key, sp_cap)
+    let special_dec: std.SecureMap<u32, Vec<u8>> = std.SecureMap.with_key_and_capacity(key, sp_cap)
+    let sorted_token_bytes: Vec<Vec<u8>> = Vec.with_capacity(enc_cap)
+
+    let max_val: u32 = 0u32
+    let has_tokens: bool = false
+
+    for item in move encoder_entries {
+        let (tok_bytes, rank) = move item
+        if tok_bytes.is_empty() {
+            fail Error.InvalidVocabulary { message: "mergeable token byte sequence must not be empty" }
+        }
+        if rank == RANK_MAX {
+            fail Error.InvalidVocabulary { message: "rank u32.MAX is reserved as merge sentinel" }
+        }
+        if encoder.index_of_slice_opt(tok_bytes.view_of()) is .Some(_) {
+            fail Error.InvalidVocabulary { message: "duplicate byte token in encoder" }
+        }
+        if decoder.contains(rank) {
+            fail Error.DuplicateRank { rank }
+        }
+        if !has_tokens || rank > max_val {
+            max_val = rank
+            has_tokens = true
+        }
+        sorted_token_bytes.push(tok_bytes.clone())
+        decoder.insert(rank, tok_bytes.clone())
+        encoder.insert(move tok_bytes, rank)
+    }
+
+    for item in move special_entries {
+        let (sp_str, rank) = move item
+        if sp_str.is_empty() {
+            fail Error.InvalidVocabulary { message: "special token string must not be empty" }
+        }
+        if rank == RANK_MAX {
+            fail Error.InvalidVocabulary { message: "rank u32.MAX is reserved as merge sentinel" }
+        }
+        if special_enc.contains_str(sp_str) {
+            fail Error.InvalidVocabulary { message: "duplicate special token '${sp_str}'" }
+        }
+        if decoder.contains(rank) || special_dec.contains(rank) {
+            fail Error.DuplicateRank { rank }
+        }
+        if !has_tokens || rank > max_val {
+            max_val = rank
+            has_tokens = true
+        }
+        let sp_bytes: Vec<u8> = []
+        let sp_slice: [u8] = sp_str
+        sp_bytes.push_bytes(sp_slice)
+        special_dec.insert(rank, move sp_bytes)
+        special_enc.insert(move sp_str, rank)
+    }
+
+    sorted_token_bytes.sort_by { (a: Vec<u8>, b: Vec<u8>) -> Ordering =>
+        std.slice.cmp(a.view_of(), b.view_of())
+    }
+
+    let special_matcher: SpecialMatcher = build_special_matcher(special_enc)
+
+    CoreBPE {
+        encoder: move encoder,
+        special_tokens_encoder: move special_enc,
+        decoder: move decoder,
+        special_tokens_decoder: move special_dec,
+        pretokenizer_spec: pretokenizer.clone(),
+        pretokenizer: move compiled_pt,
+        special_matcher: move special_matcher,
+        sorted_token_bytes: move sorted_token_bytes,
+        max_token_val: max_val,
+        has_tokens,
+    }
+}
+
+/// Construct a `CoreBPE` from `Map` tables and a `PreTokenizer`, backed internally by
+/// deterministic `std.SecureMap` hash tables.
+pub fn CoreBPE.new(
+    encoder: Map<Vec<u8>, u32>,
+    special_tokens: Map<str, u32>,
+    pretokenizer: PreTokenizer,
+) -> CoreBPE fails { Error } {
+    let enc_keys: [Vec<u8>] = encoder.keys_view()
+    let enc_vals: [u32] = encoder.values_view()
+    let enc_entries: Vec<(Vec<u8>, u32)> = Vec.with_capacity(enc_keys.len)
+    for i in 0u64..enc_keys.len {
+        enc_entries.push((enc_keys[i].clone(), enc_vals[i]))
+    }
+
+    let sp_keys: [str] = special_tokens.keys_view()
+    let sp_vals: [u32] = special_tokens.values_view()
+    let sp_entries: Vec<(str, u32)> = Vec.with_capacity(sp_keys.len)
+    for i in 0u64..sp_keys.len {
+        sp_entries.push((sp_keys[i].clone(), sp_vals[i]))
+    }
+
+    build_core_bpe(move enc_entries, move sp_entries, pretokenizer, deterministic_sip_key())?
+}
+
+/// Construct a `CoreBPE` directly from `std.SecureMap` tables.
+pub fn CoreBPE.from_secure_maps(
+    encoder: std.SecureMap<Vec<u8>, u32>,
+    special_tokens: std.SecureMap<str, u32>,
+    pretokenizer: PreTokenizer,
+) -> CoreBPE fails { Error } {
+    let enc_keys: [Vec<u8>] = encoder.keys_view()
+    let enc_vals: [u32] = encoder.values_view()
+    let enc_entries: Vec<(Vec<u8>, u32)> = Vec.with_capacity(enc_keys.len)
+    for i in 0u64..enc_keys.len {
+        enc_entries.push((enc_keys[i].clone(), enc_vals[i]))
+    }
+
+    let sp_keys: [str] = special_tokens.keys_view()
+    let sp_vals: [u32] = special_tokens.values_view()
+    let sp_entries: Vec<(str, u32)> = Vec.with_capacity(sp_keys.len)
+    for i in 0u64..sp_keys.len {
+        sp_entries.push((sp_keys[i].clone(), sp_vals[i]))
+    }
+
+    build_core_bpe(move enc_entries, move sp_entries, pretokenizer, deterministic_sip_key())?
+}
+
+/// Construct a `CoreBPE` from explicit `(token_bytes, rank)` and `(special_token, rank)` vectors.
+pub fn CoreBPE.from_entries(
+    encoder: Vec<(Vec<u8>, u32)>,
+    special_tokens: Vec<(str, u32)>,
+    pretokenizer: PreTokenizer,
+) -> CoreBPE fails { Error } {
+    build_core_bpe(move encoder.clone(), move special_tokens.clone(), pretokenizer, deterministic_sip_key())?
+}
+
+/// Construct a `CoreBPE` with a caller-supplied `std.crypto.SipKey` (e.g., OS-randomized key for
+/// runtime HashDoS protection in host apps with `.Random` capability).
+pub fn CoreBPE.with_sip_key(
+    encoder: Vec<(Vec<u8>, u32)>,
+    special_tokens: Vec<(str, u32)>,
+    pretokenizer: PreTokenizer,
+    key: std.crypto.SipKey,
+) -> CoreBPE fails { Error } {
+    build_core_bpe(move encoder.clone(), move special_tokens.clone(), pretokenizer, key)?
+}
+
+/// Parse a `.tiktoken` vocabulary string (`<base64> <rank>\n`) and build a `CoreBPE`.
+pub fn CoreBPE.from_tiktoken_bpe(
+    bpe_text: str,
+    special_tokens: Map<str, u32>,
+    pretokenizer: PreTokenizer,
+) -> CoreBPE fails { Error } {
+    let enc_entries: Vec<(Vec<u8>, u32)> = parse_tiktoken_bpe_entries(bpe_text)?
+    let sp_keys: [str] = special_tokens.keys_view()
+    let sp_vals: [u32] = special_tokens.values_view()
+    let sp_entries: Vec<(str, u32)> = Vec.with_capacity(sp_keys.len)
+    for i in 0u64..sp_keys.len {
+        sp_entries.push((sp_keys[i].clone(), sp_vals[i]))
+    }
+    build_core_bpe(move enc_entries, move sp_entries, pretokenizer, deterministic_sip_key())?
+}
+
+// ====================
+// Internal Encoding Helpers
+// ====================
+
+/// Encode `text[start..end]` as ordinary text into `out`, returning the token count of the last piece.
+priv fn encode_ordinary_range_into(
+    bpe: CoreBPE,
+    text: str,
+    start: u64,
+    end: u64,
+    mut out: Vec<u32>,
+) -> u64 {
+    if start >= end { return 0u64 }
+    let spans: Vec<PieceSpan> = []
+    collect_spans_compiled(bpe.pretokenizer, text, start, end, mut spans)
+    let text_bytes: [u8] = text
+    let last_len: u64 = 0u64
+    for sp in spans {
+        last_len = byte_pair_encode_into(bpe.encoder, text_bytes[sp.lo..sp.hi], mut out)
+    }
+    last_len
+}
+
+/// Build boolean lookup mask parallel to `bpe.special_matcher.tokens` for a `SpecialPolicy`.
+priv fn build_allowed_flags(bpe: CoreBPE, policy: SpecialPolicy) -> Vec<bool> {
+    let n: u64 = bpe.special_matcher.tokens.len()
+    match policy {
+        .None => Vec.filled(n, false),
+        .All => Vec.filled(n, true),
+        .Set(list) => {
+            let flags: Vec<bool> = Vec.filled(n, false)
+            for tok in list {
+                if bpe.special_tokens_encoder.index_of_str_opt(tok) is .Some(idx) {
+                    flags[idx] = true
+                }
+            }
+            flags
+        },
+    }
+}
+
+/// Check `disallowed_special` policy against `text` (subtracting any token permitted by `allowed_flags`).
+priv fn check_disallowed_special(
+    bpe: CoreBPE,
+    text: str,
+    allowed_flags: [bool],
+    disallowed: DisallowedPolicy,
+) fails { Error } {
+    if text.is_empty() { return }
+    let n: u64 = bpe.special_matcher.tokens.len()
+    match disallowed {
+        .None => return,
+        .All => {
+            if n == 0u64 { return }
+            let dis_flags: Vec<bool> = Vec.with_capacity(n)
+            let any_dis: bool = false
+            for i in 0u64..n {
+                let d: bool = !allowed_flags[i]
+                if d { any_dis = true }
+                dis_flags.push(d)
+            }
+            if !any_dis { return }
+            if find_first_disallowed(bpe.special_matcher, text, dis_flags.view_of()) is .Some(tok) {
+                fail Error.DisallowedSpecialToken { token: move tok }
+            }
+        },
+        .Set(list) => {
+            if list.is_empty() { return }
+            let dis_flags: Vec<bool> = Vec.filled(n, false)
+            let any_reg: bool = false
+            let extra: Vec<str> = []
+            for tok in list {
+                if tok.is_empty() { continue }
+                match bpe.special_tokens_encoder.index_of_str_opt(tok) {
+                    .Some(idx) => {
+                        if !allowed_flags[idx] {
+                            dis_flags[idx] = true
+                            any_reg = true
+                        }
+                    },
+                    .None => extra.push(tok.clone()),
+                }
+            }
+            if any_reg {
+                if find_first_disallowed(bpe.special_matcher, text, dis_flags.view_of()) is .Some(tok) {
+                    fail Error.DisallowedSpecialToken { token: move tok }
+                }
+            }
+            for tok in extra {
+                if text.contains(tok) {
+                    fail Error.DisallowedSpecialToken { token: tok.clone() }
+                }
+            }
+        },
+    }
+}
+
+/// Core special-aware encode returning `(tokens, last_piece_token_len)`.
+priv fn encode_internal(
+    bpe: CoreBPE,
+    text: str,
+    allowed_flags: [bool],
+) -> (Vec<u32>, u64) {
+    let ret: Vec<u32> = []
+    let n: u64 = text.len()
+    if n == 0u64 { return (move ret, 0u64) }
+
+    // Fast check: if no special token is allowed, skip special trie completely.
+    let any_allowed: bool = for f in allowed_flags {
+        if f { break true }
+    } else {
+        false
+    }
+    if !any_allowed {
+        let last_len: u64 = encode_ordinary_range_into(bpe, text, 0u64, n, mut ret)
+        return (move ret, last_len)
+    }
+
+    let start: u64 = 0u64
+    let last_piece_token_len: u64 = 0u64
+    loop {
+        let next_special: Option<(u64, u64, u32)> =
+            find_next_flagged_special(bpe.special_matcher, text, start, allowed_flags)
+        let end: u64 = match next_special {
+            .Some(m) => m.0,
+            .None => n,
+        }
+        if end > start {
+            last_piece_token_len = encode_ordinary_range_into(bpe, text, start, end, mut ret)
+        }
+        match next_special {
+            .Some(m) => {
+                ret.push(m.2)
+                start = m.1
+                last_piece_token_len = 0u64
+                if start >= n { break }
+            },
+            .None => break,
+        }
+    }
+    (move ret, last_piece_token_len)
+}
+
+/// Upstream `_increase_last_piece_token_len` for unstable-token / raw-byte boundary handling.
+priv fn increase_last_piece_token_len(
+    bpe: CoreBPE,
+    tokens: [u32],
+    last_piece_token_len: u64,
+) -> u64 {
+    let tlen: u64 = tokens.len
+    let res: u64 = last_piece_token_len
+    if res == 0u64 || res > tlen { return res }
+    if token_is_all_ascii_space(bpe, tokens[tlen - res]) {
+        while res < tlen && token_is_all_ascii_space(bpe, tokens[tlen - res - 1u64]) {
+            res += 1u64
+        }
+    }
+    res
+}
+
+priv fn token_is_all_ascii_space(bpe: CoreBPE, token: u32) -> bool {
+    let .Some(bv) = bpe.decoder.get_view(token) else { return false }
+    let bs: [u8] = bv.view_of()
+    for i in 0u64..bs.len {
+        let b: u8 = bs[i]
+        if b != 32u8 && b != 10u8 && b != 9u8 { return false }
+    }
+    true
+}
+
+// ====================
+// Public Encoding API
+// ====================
+
+/// Encode `text` into BPE token IDs, ignoring all special tokens (fast path).
+pub fn CoreBPE.encode_ordinary(bpe: CoreBPE, text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let _ = encode_ordinary_range_into(bpe, text, 0u64, text.len(), mut out)
+    out
+}
+
+/// Fallible variant of `encode_ordinary` that fails with `Error.UnknownByteToken` if any
+/// unmerged byte in `text` is absent from a partial custom vocabulary.
+pub fn CoreBPE.try_encode_ordinary(bpe: CoreBPE, text: str) -> Vec<u32> fails { Error } {
+    let out: Vec<u32> = []
+    let n: u64 = text.len()
+    if n == 0u64 { return out }
+    let spans: Vec<PieceSpan> = []
+    collect_spans_compiled(bpe.pretokenizer, text, 0u64, n, mut spans)
+    let text_bytes: [u8] = text
+    for sp in spans {
+        let _ = try_byte_pair_encode_into(bpe.encoder, text_bytes[sp.lo..sp.hi], mut out)?
+    }
+    out
+}
+
+/// Encode `text` into token IDs according to `allowed_special`.
+///
+/// Matches OpenAI `tiktoken`'s safe default: any registered special token appearing in `text`
+/// that is NOT allowed by `allowed_special` raises `Error.DisallowedSpecialToken`.
+pub fn CoreBPE.encode(
+    bpe: CoreBPE,
+    text: str,
+    allowed_special: SpecialPolicy,
+) -> Vec<u32> fails { Error } {
+    bpe.encode_with_policies(text, allowed_special, .All)?
+}
+
+/// Encode `text` with independent `allowed_special` and `disallowed_special` policies,
+/// matching the full `tiktoken.Encoding.encode(text, allowed_special=..., disallowed_special=...)` API.
+pub fn CoreBPE.encode_with_policies(
+    bpe: CoreBPE,
+    text: str,
+    allowed_special: SpecialPolicy,
+    disallowed_special: DisallowedPolicy,
+) -> Vec<u32> fails { Error } {
+    let allowed_flags: Vec<bool> = build_allowed_flags(bpe, allowed_special)
+    check_disallowed_special(bpe, text, allowed_flags.view_of(), disallowed_special)?
+    let (tokens, _) = encode_internal(bpe, text, allowed_flags.view_of())
+    tokens
+}
+
+/// Encode `text` recognizing all registered special tokens (infallible convenience).
+pub fn CoreBPE.encode_with_special_tokens(bpe: CoreBPE, text: str) -> Vec<u32> {
+    let allowed_flags: Vec<bool> = Vec.filled(bpe.special_matcher.tokens.len(), true)
+    let (tokens, _) = encode_internal(bpe, text, allowed_flags.view_of())
+    tokens
+}
+
+/// Look up an exact single token (mergeable or special) by raw bytes, returning `.None` if absent.
+pub fn CoreBPE.encode_single_token(bpe: CoreBPE, piece: [u8]) -> Option<u32> {
+    if bpe.encoder.index_of_slice_opt(piece) is .Some(idx) {
+        return .Some(bpe.encoder.values_view()[idx])
+    }
+    let as_str: Option<str> = try {
+        .Some(std.text.from_utf8_slice(piece)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    if as_str is .Some(s) {
+        if bpe.special_tokens_encoder.get_view_str(s) is .Some(v) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+/// Look up an exact single token (mergeable or special) by UTF-8 string, returning `.None` if absent.
+pub fn CoreBPE.encode_single_token_str(bpe: CoreBPE, piece: str) -> Option<u32> {
+    let bs: [u8] = piece
+    bpe.encode_single_token(bs)
+}
+
+/// Encode a single byte piece directly via BPE without pre-tokenization or special token matching.
+pub fn CoreBPE.encode_single_piece(bpe: CoreBPE, piece: [u8]) -> Vec<u32> {
+    byte_pair_encode(bpe.encoder, piece)
+}
+
+/// Encode arbitrary bytes (including invalid UTF-8 sequences), matching upstream `_encode_bytes`.
+/// Guarantees `decode_bytes(encode_bytes(bs)) == bs` for complete byte-level vocabularies.
+pub fn CoreBPE.encode_bytes(bpe: CoreBPE, bytes: [u8]) -> Vec<u32> {
+    if bytes.is_empty() { return [] }
+    // Fast path: valid UTF-8 goes directly through `encode_ordinary`.
+    let valid_text: Option<str> = try {
+        .Some(std.text.from_utf8_slice(bytes)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    if valid_text is .Some(text) {
+        return bpe.encode_ordinary(text)
+    }
+
+    // Find the longest valid UTF-8 prefix.
+    let valid_len: u64 = 0u64
+    while valid_len < bytes.len {
+        let step_opt: Option<u64> = try {
+            .Some(std.bytes.utf8_step(bytes, valid_len)?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        let .Some(step) = step_opt else { break }
+        valid_len += step
+    }
+
+    let tokens: Vec<u32> = []
+    let last_len: u64 = 0u64
+    if valid_len > 0u64 {
+        let prefix_opt: Option<str> = try {
+            .Some(std.text.from_utf8_slice(bytes[0u64..valid_len])?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        if prefix_opt is .Some(prefix_text) {
+            let empty_flags: Vec<bool> = []
+            let (t, l) = encode_internal(bpe, prefix_text, empty_flags.view_of())
+            tokens = move t
+            last_len = increase_last_piece_token_len(bpe, tokens.view_of(), l)
+        }
+    }
+
+    let unstable_bytes: Vec<u8> = []
+    if !tokens.is_empty() && last_len > 0u64 {
+        let cut: u64 = tokens.len() - last_len
+        for i in cut..tokens.len() {
+            if bpe.decoder.get_view(tokens[i]) is .Some(bv) {
+                unstable_bytes.push_bytes(bv.view_of())
+            }
+        }
+        unstable_bytes.push_bytes(bytes[valid_len..bytes.len])
+        tokens.truncate(cut)
+    } else {
+        unstable_bytes.push_bytes(bytes[valid_len..bytes.len])
+    }
+
+    if !unstable_bytes.is_empty() {
+        let _ = byte_pair_encode_into(bpe.encoder, unstable_bytes.view_of(), mut tokens)
+    }
+    tokens
+}
+
+/// Binary search `sorted_token_bytes` for the first index with `token_bytes >= prefix`.
+priv fn partition_point_bytes(sorted: [Vec<u8>], target: [u8]) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = sorted.len
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        if std.slice.cmp(sorted[mid].view_of(), target) is .Less {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+/// Deduplicated push into a `Vec<Vec<u32>>` completion set.
+priv fn insert_unique_seq(mut seqs: Vec<Vec<u32>>, move seq: Vec<u32>) {
+    for i in 0u64..seqs.len() {
+        if seqs[i] == seq { return }
+    }
+    seqs.push(move seq)
+}
+
+/// Encode `text` into `(stable_tokens, completion_sequences)` matching upstream `encode_with_unstable`.
+///
+/// Every completion `seq` satisfies `decode_bytes(stable_tokens + seq).starts_with(text_bytes)`.
+pub fn CoreBPE.encode_with_unstable(
+    bpe: CoreBPE,
+    text: str,
+    allowed_special: SpecialPolicy,
+) -> (Vec<u32>, Vec<Vec<u32>>) fails { Error } {
+    let allowed_flags: Vec<bool> = build_allowed_flags(bpe, allowed_special)
+    check_disallowed_special(bpe, text, allowed_flags.view_of(), .All)?
+    let (tokens, raw_last) = encode_internal(bpe, text, allowed_flags.view_of())
+    let completions: Vec<Vec<u32>> = []
+    if raw_last == 0u64 {
+        return (move tokens, move completions)
+    }
+
+    let last_len: u64 = increase_last_piece_token_len(bpe, tokens.view_of(), raw_last)
+    let cut: u64 = tokens.len() - last_len
+    let unstable_bytes: Vec<u8> = bpe.decode_bytes(tokens.view_of()[cut..tokens.len()])?
+    tokens.truncate(cut)
+
+    if unstable_bytes.is_empty() {
+        return (move tokens, move completions)
+    }
+
+    let sorted: [Vec<u8>] = bpe.sorted_token_bytes.view_of()
+    let ub: [u8] = unstable_bytes.view_of()
+
+    // 1. Single tokens starting with `unstable_bytes`.
+    let pt: u64 = partition_point_bytes(sorted, ub)
+    while pt < sorted.len && std.bytes.starts_with(sorted[pt].view_of(), ub) {
+        if bpe.encoder.index_of_slice_opt(sorted[pt].view_of()) is .Some(idx) {
+            let one: Vec<u32> = [bpe.encoder.values_view()[idx]]
+            insert_unique_seq(mut completions, move one)
+        }
+        pt += 1u64
+    }
+
+    // 2. Straddling tokens starting at byte index `i` inside `unstable_bytes`.
+    for i in 1u64..ub.len {
+        let prefix: [u8] = ub[0u64..i]
+        let suffix: [u8] = ub[i..ub.len]
+        let sp: u64 = partition_point_bytes(sorted, suffix)
+        while sp < sorted.len && std.bytes.starts_with(sorted[sp].view_of(), suffix) {
+            let possibility: Vec<u8> = Vec.with_capacity(prefix.len + sorted[sp].len())
+            possibility.push_bytes(prefix)
+            possibility.push_bytes(sorted[sp].view_of())
+
+            let encoded: Vec<u32> = try {
+                let s: str = std.text.from_utf8_slice(possibility.view_of())?
+                bpe.encode_ordinary(s)
+            } catch {
+                std.Malformed { .. } => byte_pair_encode(bpe.encoder, possibility.view_of()),
+            }
+
+            let seq: Vec<u32> = []
+            let seq_len: u64 = 0u64
+            for tok in encoded {
+                seq.push(tok)
+                if bpe.decoder.get_view(tok) is .Some(bv) {
+                    seq_len += bv.len()
+                }
+                if seq_len >= ub.len { break }
+            }
+            insert_unique_seq(mut completions, move seq)
+            sp += 1u64
+        }
+    }
+
+    // 3. Trailing whitespace split fix (matching lib.rs lines 581-596).
+    if ub.len > 1u64 {
+        let as_str_opt: Option<str> = try {
+            .Some(std.text.from_utf8_slice(ub)?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        if as_str_opt is .Some(s) {
+            let last_start: u64 = std.text.char_start_before(s, s.len())
+            let (last_cp, _) = next_scalar(s, last_start, s.len())
+            if last_start > 0u64 && is_unicode_space(last_cp) {
+                let reencoded: Vec<u32> = byte_pair_encode(bpe.encoder, ub[0u64..last_start])
+                let tail: Vec<u32> = byte_pair_encode(bpe.encoder, ub[last_start..ub.len])
+                reencoded.append_copy(tail)
+                insert_unique_seq(mut completions, move reencoded)
+            }
+        }
+    }
+
+    (move tokens, move completions)
+}
+
+/// Encode a batch of strings ignoring special tokens.
+pub fn CoreBPE.encode_ordinary_batch(bpe: CoreBPE, texts: [str]) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = Vec.with_capacity(texts.len)
+    for i in 0u64..texts.len {
+        out.push(bpe.encode_ordinary(texts[i]))
+    }
+    out
+}
+
+/// Encode a batch of strings with `allowed_special`.
+pub fn CoreBPE.encode_batch(
+    bpe: CoreBPE,
+    texts: [str],
+    allowed_special: SpecialPolicy,
+) -> Vec<Vec<u32>> fails { Error } {
+    let allowed_flags: Vec<bool> = build_allowed_flags(bpe, allowed_special)
+    let out: Vec<Vec<u32>> = Vec.with_capacity(texts.len)
+    for i in 0u64..texts.len {
+        check_disallowed_special(bpe, texts[i], allowed_flags.view_of(), .All)?
+        let (toks, _) = encode_internal(bpe, texts[i], allowed_flags.view_of())
+        out.push(move toks)
+    }
+    out
+}
+
+// ====================
+// Public Decoding API
+// ====================
+
+/// Decode a single token ID (mergeable or special) into its raw byte sequence.
+pub fn CoreBPE.decode_single_token_bytes(bpe: CoreBPE, token: u32) -> Vec<u8> fails { Error } {
+    if bpe.decoder.get_view(token) is .Some(bv) {
+        return bv.to_owned()
+    }
+    if bpe.special_tokens_decoder.get_view(token) is .Some(bv) {
+        return bv.to_owned()
+    }
+    fail Error.UnknownToken { token }
+}
+
+/// Decode a slice of token IDs into raw bytes (not guaranteed to be valid UTF-8).
+pub fn CoreBPE.decode_bytes(bpe: CoreBPE, tokens: [u32]) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = Vec.with_capacity(tokens.len * 2u64)
+    for i in 0u64..tokens.len {
+        let tok: u32 = tokens[i]
+        if bpe.decoder.get_view(tok) is .Some(bv) {
+            out.push_bytes(bv.view_of())
+        } else if bpe.special_tokens_decoder.get_view(tok) is .Some(bv) {
+            out.push_bytes(bv.view_of())
+        } else {
+            fail Error.UnknownToken { token: tok }
+        }
+    }
+    out
+}
+
+/// Decode a slice of token IDs into a UTF-8 string using lossy replacement (`U+FFFD`) for invalid
+/// byte sequences, matching `tiktoken`'s default `decode(tokens, errors="replace")`.
+pub fn CoreBPE.decode(bpe: CoreBPE, tokens: [u32]) -> str fails { Error } {
+    let raw: Vec<u8> = bpe.decode_bytes(tokens)?
+    raw.into_str_lossy()
+}
+
+/// Decode a slice of token IDs into a UTF-8 string with strict UTF-8 validation, failing with
+/// `Error.InvalidUtf8` if the decoded bytes are not valid UTF-8.
+pub fn CoreBPE.decode_strict(bpe: CoreBPE, tokens: [u32]) -> str fails { Error } {
+    let raw: Vec<u8> = bpe.decode_bytes(tokens)?
+    try {
+        std.text.from_utf8_slice(raw.view_of())?
+    } catch {
+        std.Malformed { at } => fail Error.InvalidUtf8 { at },
+    }
+}
+
+/// Decode a slice of token IDs into a vector of per-token byte chunks (useful for visualization).
+pub fn CoreBPE.decode_tokens_bytes(bpe: CoreBPE, tokens: [u32]) -> Vec<Vec<u8>> fails { Error } {
+    let out: Vec<Vec<u8>> = Vec.with_capacity(tokens.len)
+    for i in 0u64..tokens.len {
+        out.push(bpe.decode_single_token_bytes(tokens[i])?)
+    }
+    out
+}
+
+/// Decode `tokens` into `(text, char_offsets)` where each offset is the Unicode scalar index
+/// of the first character containing bytes from that token, matching upstream `decode_with_offsets`.
+///
+/// Fails with `Error.UnknownToken` on unknown ranks or `Error.InvalidUtf8` on invalid UTF-8.
+pub fn CoreBPE.decode_with_offsets(
+    bpe: CoreBPE,
+    tokens: [u32],
+) -> (str, Vec<u64>) fails { Error } {
+    let token_bytes: Vec<Vec<u8>> = bpe.decode_tokens_bytes(tokens)?
+    let text_len: u64 = 0u64
+    let offsets: Vec<u64> = Vec.with_capacity(token_bytes.len())
+    let all_bytes: Vec<u8> = []
+
+    for i in 0u64..token_bytes.len() {
+        let bs: [u8] = token_bytes[i].view_of()
+        let starts_cont: bool = bs.len > 0u64 && bs[0u64] >= 0x80u8 && bs[0u64] < 0xC0u8
+        let off: u64 = if starts_cont && text_len > 0u64 { text_len - 1u64 } else { text_len }
+        offsets.push(off)
+
+        for j in 0u64..bs.len {
+            let b: u8 = bs[j]
+            if b < 0x80u8 || b >= 0xC0u8 {
+                text_len += 1u64
+            }
+        }
+        all_bytes.push_bytes(bs)
+    }
+
+    let text: str = try {
+        std.text.from_utf8_slice(all_bytes.view_of())?
+    } catch {
+        std.Malformed { at } => fail Error.InvalidUtf8 { at },
+    }
+    (move text, move offsets)
+}
+
+/// Decode a batch of token lists into lossy UTF-8 strings.
+pub fn CoreBPE.decode_batch(bpe: CoreBPE, batch: [Vec<u32>]) -> Vec<str> fails { Error } {
+    let out: Vec<str> = Vec.with_capacity(batch.len)
+    for i in 0u64..batch.len {
+        out.push(bpe.decode(batch[i].view_of())?)
+    }
+    out
+}
+
+/// Decode a batch of token lists into raw byte vectors.
+pub fn CoreBPE.decode_bytes_batch(bpe: CoreBPE, batch: [Vec<u32>]) -> Vec<Vec<u8>> fails { Error } {
+    let out: Vec<Vec<u8>> = Vec.with_capacity(batch.len)
+    for i in 0u64..batch.len {
+        out.push(bpe.decode_bytes(batch[i].view_of())?)
+    }
+    out
+}
+
+// ====================
+// LLM Context Window Helpers & Metadata
+// ====================
+
+/// Count the number of ordinary BPE tokens in `text`.
+pub fn CoreBPE.count_tokens(bpe: CoreBPE, text: str) -> u64 {
+    bpe.encode_ordinary(text).len()
+}
+
+/// Count tokens in `text` while enforcing `allowed_special`.
+pub fn CoreBPE.count_tokens_with_special(
+    bpe: CoreBPE,
+    text: str,
+    allowed_special: SpecialPolicy,
+) -> u64 fails { Error } {
+    let toks: Vec<u32> = bpe.encode(text, allowed_special)?
+    toks.len()
+}
+
+/// Truncate `text` to the longest valid UTF-8 prefix whose ordinary token count is `<= max_tokens`.
+///
+/// Never splits a multi-byte UTF-8 character or produces replacement characters (`U+FFFD`), and
+/// always satisfies `text.starts_with(result)` and `bpe.count_tokens(result) <= max_tokens`.
+pub fn CoreBPE.truncate_to_tokens(bpe: CoreBPE, text: str, max_tokens: u64) -> str {
+    if max_tokens == 0u64 || text.is_empty() { return "" }
+    let tokens: Vec<u32> = bpe.encode_ordinary(text)
+    if tokens.len() <= max_tokens { return text.clone() }
+
+    let limit: u64 = max_tokens
+    while limit > 0u64 {
+        let byte_len: u64 = 0u64
+        for i in 0u64..limit {
+            if bpe.decoder.get_view(tokens[i]) is .Some(bv) {
+                byte_len += bv.len()
+            }
+        }
+        let clamped: u64 = if byte_len <= text.len() { byte_len } else { text.len() }
+        let safe_end: u64 = text.floor_char_boundary(clamped)
+        let candidate: str = text[0u64..safe_end]
+        if safe_end == byte_len || bpe.count_tokens(candidate) <= max_tokens {
+            return candidate
+        }
+        limit -= 1u64
+    }
+    ""
+}
+
+/// Serialize this tokenizer's mergeable BPE vocabulary to `.tiktoken` format (`<base64> <rank>\n`).
+pub fn CoreBPE.to_tiktoken_bpe(bpe: CoreBPE) -> str {
+    format_tiktoken_bpe(bpe.encoder)
+}
+
+/// Total number of tokens (mergeable + special).
+pub fn CoreBPE.vocab_size(bpe: CoreBPE) -> u64 {
+    bpe.encoder.len() + bpe.special_tokens_encoder.len()
+}
+
+/// Number of mergeable (non-special) BPE tokens.
+pub fn CoreBPE.mergeable_vocab_size(bpe: CoreBPE) -> u64 {
+    bpe.encoder.len()
+}
+
+/// Highest token rank value registered in the vocabulary (or `0` if empty).
+pub fn CoreBPE.max_token_value(bpe: CoreBPE) -> u32 {
+    bpe.max_token_val
+}
+
+/// `max_token_value + 1` (or `0` if empty), matching `tiktoken.Encoding.n_vocab`.
+pub fn CoreBPE.n_vocab(bpe: CoreBPE) -> u64 {
+    if bpe.has_tokens { bpe.max_token_val.to_u64() + 1u64 } else { 0u64 }
+}
+
+/// Rank of `<|endoftext|>` if registered as a special token.
+pub fn CoreBPE.eot_token(bpe: CoreBPE) -> Option<u32> {
+    match bpe.special_tokens_encoder.get_view_str("<|endoftext|>") {
+        .Some(v) => .Some(v),
+        .None => .None,
+    }
+}
+
+/// Whether `token` is a registered special token rank.
+pub fn CoreBPE.is_special_token(bpe: CoreBPE, token: u32) -> bool {
+    bpe.special_tokens_decoder.contains(token)
+}
+
+/// List of all registered special token strings.
+pub fn CoreBPE.special_tokens(bpe: CoreBPE) -> Vec<str> {
+    bpe.special_matcher.tokens.clone()
+}
+
+/// Lexicographically sorted list of all mergeable token byte values.
+pub fn CoreBPE.token_byte_values(bpe: CoreBPE) -> Vec<Vec<u8>> {
+    bpe.sorted_token_bytes.clone()
+}
+
+/// The `PreTokenizer` configured on this `CoreBPE`.
+pub fn CoreBPE.pretokenizer(bpe: CoreBPE) -> PreTokenizer {
+    bpe.pretokenizer_spec.clone()
+}

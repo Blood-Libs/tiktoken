@@ -1,0 +1,197 @@
+/// Pure, deterministic byte-level BPE vocabulary trainer (`train_bpe`).
+///
+/// Trains a complete `CoreBPE` tokenizer over any UTF-8 corpus using any `PreTokenizer`
+/// (including `R50kBase`, `Cl100kBase`, `O200kBase`, `Whitespace`, `Bytes`, or `CustomRegex`).
+/// Resulting tokenizers serialize directly to OpenAI `.tiktoken` format via `CoreBPE.to_tiktoken_bpe`.
+namespace tiktoken
+
+/// Minimum vocabulary size required for lossless byte-level BPE (all 256 single-byte tokens).
+pub const MIN_BPE_VOCAB_SIZE: u32 = 256u32
+
+/// Deduplicated pre-tokenized piece with its corpus frequency and current token sequence.
+priv struct TrainWord {
+    tokens: Vec<u32>,
+    freq: u64,
+}
+
+/// Pack an adjacent token pair `(left, right)` into a single `u64` map key.
+@inline
+priv fn pack_pair(left: u32, right: u32) -> u64 {
+    (left.to_u64() << 32u64) | right.to_u64()
+}
+
+/// Replace all non-overlapping left-to-right occurrences of `(a, b)` with `merged` in `toks`.
+priv fn merge_pair_in_word(mut toks: Vec<u32>, a: u32, b: u32, merged: u32) {
+    let n: u64 = toks.len()
+    if n < 2u64 { return }
+    let r: u64 = 0u64
+    let w: u64 = 0u64
+    while r < n {
+        if r + 1u64 < n && toks[r] == a && toks[r + 1u64] == b {
+            toks[w] = merged
+            w += 1u64
+            r += 2u64
+        } else {
+            toks[w] = toks[r]
+            w += 1u64
+            r += 1u64
+        }
+    }
+    toks.truncate(w)
+}
+
+/// Train a byte-level `CoreBPE` tokenizer on `corpus` up to `vocab_size` mergeable tokens
+/// (minimum `256`, covering all single bytes `0x00..=0xFF`), with no special tokens.
+///
+/// Training is 100% deterministic: equal-frequency pairs break ties by smallest `(left, right)`
+/// rank order, and stops early if no adjacent pair occurs at least twice.
+pub fn train_bpe(
+    corpus: str,
+    vocab_size: u32,
+    pretokenizer: PreTokenizer,
+) -> CoreBPE fails { Error } {
+    let empty_special: Vec<str> = []
+    train_bpe_with_special(corpus, vocab_size, empty_special, pretokenizer)?
+}
+
+/// Train a byte-level `CoreBPE` tokenizer on `corpus` up to `vocab_size` mergeable tokens,
+/// registering `special_tokens` sequentially after the trained mergeable ranks.
+pub fn train_bpe_with_special(
+    corpus: str,
+    vocab_size: u32,
+    special_tokens: Vec<str>,
+    pretokenizer: PreTokenizer,
+) -> CoreBPE fails { Error } {
+    if vocab_size < MIN_BPE_VOCAB_SIZE {
+        fail Error.InvalidVocabSize { vocab_size, min_required: MIN_BPE_VOCAB_SIZE }
+    }
+    if vocab_size == RANK_MAX {
+        fail Error.InvalidVocabulary { message: "vocab_size u32.MAX is reserved" }
+    }
+
+    let key: std.crypto.SipKey = deterministic_sip_key()
+    let compiled_pt: CompiledPreTokenizer = compile_pretokenizer(pretokenizer)?
+
+    // Initialize base 256 single-byte vocabulary (ranks 0..=255).
+    let vocab_bytes: Vec<Vec<u8>> = Vec.with_capacity(vocab_size.to_u64())
+    let seen_bytes: std.SecureMap<Vec<u8>, bool> =
+        std.SecureMap.with_key_and_capacity(key, vocab_size.to_u64())
+    for b in 0u32..256u32 {
+        let single: Vec<u8> = [b.to_u8()]
+        seen_bytes.insert(single.clone(), true)
+        vocab_bytes.push(move single)
+    }
+
+    // Pre-tokenize corpus and deduplicate pieces by frequency.
+    let spans: Vec<PieceSpan> = []
+    collect_spans_compiled(compiled_pt, corpus, 0u64, corpus.len(), mut spans)
+    let corpus_bytes: [u8] = corpus
+    let piece_counts: std.SecureMap<Vec<u8>, u64> = std.SecureMap.with_key(key)
+
+    for sp in spans {
+        let sl: [u8] = corpus_bytes[sp.lo..sp.hi]
+        if sl.len < 2u64 { continue }
+        match piece_counts.index_of_slice_opt(sl) {
+            .Some(idx) => {
+                let vals: [u64] = piece_counts.values_view_mut()
+                vals[idx] = vals[idx] + 1u64
+            },
+            .None => {
+                let owned: Vec<u8> = []
+                owned.push_bytes(sl)
+                piece_counts.insert(move owned, 1u64)
+            },
+        }
+    }
+
+    let words: Vec<TrainWord> = Vec.with_capacity(piece_counts.len())
+    let p_keys: [Vec<u8>] = piece_counts.keys_view()
+    let p_vals: [u64] = piece_counts.values_view()
+    for i in 0u64..p_keys.len {
+        let bs: [u8] = p_keys[i].view_of()
+        let toks: Vec<u32> = Vec.with_capacity(bs.len)
+        for j in 0u64..bs.len {
+            toks.push(bs[j].to_u32())
+        }
+        words.push(TrainWord { tokens: move toks, freq: p_vals[i] })
+    }
+
+    // Iteratively merge the highest-frequency adjacent pair.
+    let next_rank: u32 = 256u32
+    let pair_counts: std.SecureMap<u64, u64> = std.SecureMap.with_key(key)
+    while next_rank < vocab_size && !words.is_empty() {
+        pair_counts.clear()
+        for wi in 0u64..words.len() {
+            let tlen: u64 = words[wi].tokens.len()
+            if tlen < 2u64 { continue }
+            let freq: u64 = words[wi].freq
+            for j in 0u64..(tlen - 1u64) {
+                let pk: u64 = pack_pair(words[wi].tokens[j], words[wi].tokens[j + 1u64])
+                if pair_counts.get_view(pk) is .Some(prev) {
+                    pair_counts.insert(pk, prev + freq)
+                } else {
+                    pair_counts.insert(pk, freq)
+                }
+            }
+        }
+
+        let best_key: u64 = std.u64.MAX
+        let best_count: u64 = 1u64
+        let pk_view: [u64] = pair_counts.keys_view()
+        let pc_view: [u64] = pair_counts.values_view()
+
+        for i in 0u64..pk_view.len {
+            let cnt: u64 = pc_view[i]
+            let pk: u64 = pk_view[i]
+            if cnt < 2u64 { continue }
+            if cnt < best_count || (cnt == best_count && pk >= best_key) { continue }
+
+            // Ensure merged byte sequence does not collide with an already-assigned token.
+            let a: u64 = (pk >> 32u64) & 0xFFFF_FFFFu64
+            let b: u64 = pk & 0xFFFF_FFFFu64
+            let cand: Vec<u8> = Vec.with_capacity(vocab_bytes[a].len() + vocab_bytes[b].len())
+            cand.push_bytes(vocab_bytes[a].view_of())
+            cand.push_bytes(vocab_bytes[b].view_of())
+            if seen_bytes.index_of_slice_opt(cand.view_of()) is .Some(_) { continue }
+
+            best_count = cnt
+            best_key = pk
+        }
+
+        if best_key == std.u64.MAX { break }
+
+        let left_rank: u32 = ((best_key >> 32u64) & 0xFFFF_FFFFu64).to_u32()
+        let right_rank: u32 = (best_key & 0xFFFF_FFFFu64).to_u32()
+        let merged: Vec<u8> = Vec.with_capacity(
+            vocab_bytes[left_rank.to_u64()].len() + vocab_bytes[right_rank.to_u64()].len(),
+        )
+        merged.push_bytes(vocab_bytes[left_rank.to_u64()].view_of())
+        merged.push_bytes(vocab_bytes[right_rank.to_u64()].view_of())
+
+        seen_bytes.insert(merged.clone(), true)
+        vocab_bytes.push(move merged)
+
+        for wi in 0u64..words.len() {
+            merge_pair_in_word(mut words[wi].tokens, left_rank, right_rank, next_rank)
+        }
+        next_rank += 1u32
+    }
+
+    // Build final encoder and special-token entry lists.
+    let enc_entries: Vec<(Vec<u8>, u32)> = Vec.with_capacity(vocab_bytes.len())
+    for i in 0u64..vocab_bytes.len() {
+        enc_entries.push((vocab_bytes[i].clone(), i.to_u32()))
+    }
+
+    let sp_entries: Vec<(str, u32)> = Vec.with_capacity(special_tokens.len())
+    let sp_rank: u32 = next_rank
+    for tok in special_tokens {
+        if sp_rank == RANK_MAX {
+            fail Error.InvalidVocabulary { message: "special token rank overflow" }
+        }
+        sp_entries.push((tok.clone(), sp_rank))
+        sp_rank += 1u32
+    }
+
+    build_core_bpe(move enc_entries, move sp_entries, pretokenizer, key)?
+}

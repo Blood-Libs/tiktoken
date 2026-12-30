@@ -1,0 +1,469 @@
+/// Comprehensive tests for `CoreBPE`, `.tiktoken` Base64 parsing, special token policies,
+/// UTF-8 strict/lossy decoding, character offsets, unstable completions, presets, and LLM helpers.
+namespace tiktoken
+
+priv fn bpe_line(raw: [u8], rank: u32) -> str {
+    let b64: str = std.enc.base64_str(raw, .Standard)
+    "${b64} ${rank}\n"
+}
+
+/// Build a complete 256-byte `.tiktoken` vocabulary plus extra multi-byte tokens with explicit ranks.
+/// Uses ranks `300..` for unused single bytes when any extra token reuses a low rank.
+priv fn build_test_tiktoken_bpe(extras: Vec<(Vec<u8>, u32)>) -> str {
+    let used_ranks: Map<u32, bool> = Map.new()
+    let used_bytes: Map<Vec<u8>, bool> = Map.new()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+
+    for e in extras {
+        used_ranks.insert(e.1, true)
+        used_bytes.insert(e.0.clone(), true)
+        out.push_str(bpe_line(e.0.view_of(), e.1))
+    }
+
+    let next_free: u32 = 0u32
+    for b in 0u32..256u32 {
+        let single: Vec<u8> = [b.to_u8()]
+        if used_bytes.contains(single) { continue }
+        while used_ranks.contains(next_free) {
+            next_free += 1u32
+        }
+        out.push_str(bpe_line(single.view_of(), next_free))
+        used_ranks.insert(next_free, true)
+        next_free += 1u32
+    }
+    out.into_str_lossy()
+}
+
+priv fn str_bytes(s: str) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let sl: [u8] = s
+    v.push_bytes(sl)
+    v
+}
+
+test "upstream cl100k_base & gpt2 exact vectors loaded via EncodingSpec.load" {
+    // Upstream `test_simple`, `test_simple_regex`, `test_basic_encode`, `test_encode_surrogate_pairs`:
+    // cl100k_base real ranks for these exact test tokens:
+    let cl_bpe_text: str = build_test_tiktoken_bpe([
+        (str_bytes("0"), 15u32),
+        (str_bytes("r"), 81u32),
+        ([0xC2u8], 126u32),
+        (str_bytes("\n"), 198u32),
+        (str_bytes(" "), 220u32),
+        ([0x85u8], 227u32),
+        ([0x8Du8], 235u32),
+        ([0x91u8], 239u32),
+        (str_bytes(" world"), 1917u32),
+        (str_bytes("'re"), 2351u32),
+        ([0xF0u8, 0x9Fu8], 9468u32),
+        (str_bytes("\n  \n"), 14211u32),
+        (str_bytes("hello"), 15339u32),
+        (str_bytes("\n \n"), 27907u32),
+        (str_bytes("today"), 31213u32),
+        (str_bytes("rer"), 38149u32),
+        ([0x20u8, 0xECu8, 0x8Bu8, 0xA4u8, 0xEDu8], 62085u32),
+    ])
+
+    let cl: CoreBPE = EncodingSpec.cl100k_base().load(cl_bpe_text)?
+    assert cl.encode_ordinary("hello world") == [15339u32, 1917u32]
+    assert cl.decode([15339u32, 1917u32])? == "hello world"
+    assert cl.encode("hello <|endoftext|>", .All)? == [15339u32, 220u32, 100257u32]
+    assert cl.encode_with_special_tokens("hello <|endoftext|>") == [15339u32, 220u32, 100257u32]
+    assert cl.encode_ordinary("rer") == [38149u32]
+    assert cl.encode_ordinary("'rer") == [2351u32, 81u32]
+    assert cl.encode_ordinary("today\n ") == [31213u32, 198u32, 220u32]
+    assert cl.encode_ordinary("today\n \n") == [31213u32, 27907u32]
+    assert cl.encode_ordinary("today\n  \n") == [31213u32, 14211u32]
+    assert cl.encode_ordinary(" \u{0085}0") == [220u32, 126u32, 227u32, 15u32]
+    assert cl.encode_ordinary("👍") == [9468u32, 239u32, 235u32]
+    assert cl.decode_strict([9468u32, 239u32, 235u32])? == "👍"
+    assert cl.encode_bytes([0x20u8, 0xECu8, 0x8Bu8, 0xA4u8, 0xEDu8]) == [62085u32]
+
+    // GPT-2 / r50k_base vectors:
+    let gpt2_bpe_text: str = build_test_tiktoken_bpe([
+        (str_bytes(" "), 220u32),
+        (str_bytes(" world"), 995u32),
+        (str_bytes("hello"), 31373u32),
+    ])
+    let gpt2: CoreBPE = EncodingSpec.r50k_base().load(gpt2_bpe_text)?
+    assert gpt2.encode_ordinary("") == []
+    assert gpt2.encode_ordinary("hello world") == [31373u32, 995u32]
+    assert gpt2.decode([31373u32, 995u32])? == "hello world"
+    assert gpt2.encode("hello <|endoftext|>", .All)? == [31373u32, 220u32, 50256u32]
+    assert gpt2.eot_token() == .Some(50256u32)
+    assert gpt2.is_special_token(50256u32)
+    assert !gpt2.is_special_token(31373u32)
+}
+
+test "upstream test_special_token complete policy matrix and overlapping prefixes" {
+    let cl_bpe_text: str = build_test_tiktoken_bpe([
+        (str_bytes("hello"), 15339u32),
+        (str_bytes(" there"), 2000u32),
+    ])
+    let enc: CoreBPE = EncodingSpec.cl100k_base().load(cl_bpe_text)?
+
+    let eot: u32 = enc.encode_single_token_str("<|endoftext|>") ?? 0u32
+    let fip: u32 = enc.encode_single_token_str("<|fim_prefix|>") ?? 0u32
+    let fim: u32 = enc.encode_single_token_str("<|fim_middle|>") ?? 0u32
+    assert eot == 100257u32
+    assert fip == 100258u32
+    assert fim == 100259u32
+    assert enc.eot_token() == .Some(100257u32)
+
+    let text1: str = "<|endoftext|> hello <|fim_prefix|>"
+    // Disallowed special disabled -> encoded as ordinary text.
+    let ord: Vec<u32> = enc.encode_with_policies(text1, .None, .None)?
+    assert !ord.contains(eot)
+    assert !ord.contains(fip)
+    assert ord == enc.encode_ordinary(text1)
+
+    // Default `encode(text, .None)` fails on disallowed special token.
+    let r_none: Result<Vec<u32>, Error> = try enc.encode(text1, .None)
+    assert r_none is .Err(.DisallowedSpecialToken { token: "<|endoftext|>" })
+
+    // Disallowing specifically `<|fim_prefix|>` fails with that token.
+    let r_fip: Result<Vec<u32>, Error> =
+        try enc.encode_with_policies(text1, .None, .Set(["<|fim_prefix|>"]))
+    assert r_fip is .Err(.DisallowedSpecialToken { token: "<|fim_prefix|>" })
+
+    // Allowing only `<|endoftext|>` with default disallowed `.All` still rejects `<|fim_prefix|>`.
+    let r_partial: Result<Vec<u32>, Error> = try enc.encode(text1, .Set(["<|endoftext|>"]))
+    assert r_partial is .Err(.DisallowedSpecialToken { token: "<|fim_prefix|>" })
+
+    let text2: str = "<|endoftext|> hello <|fim_prefix|> there <|fim_middle|>"
+    let all_toks: Vec<u32> = enc.encode(text2, .All)?
+    assert all_toks.contains(eot)
+    assert all_toks.contains(fip)
+    assert all_toks.contains(fim)
+    assert enc.decode_strict(all_toks.view_of())? == text2
+
+    // Allowing a subset while setting disallowed `.None`: only allowed subset becomes special.
+    let only_fip: Vec<u32> = enc.encode_with_policies(text2, .Set(["<|fim_prefix|>"]), .None)?
+    assert !only_fip.contains(eot)
+    assert only_fip.contains(fip)
+    assert !only_fip.contains(fim)
+    assert enc.decode_strict(only_fip.view_of())? == text2
+
+    let only_fim: Vec<u32> = enc.encode_with_policies(text2, .Set(["<|fim_middle|>"]), .None)?
+    assert !only_fim.contains(eot)
+    assert !only_fim.contains(fip)
+    assert only_fim.contains(fim)
+
+    // Overlapping special token prefixes: longest match wins cleanly.
+    let base_map: Map<Vec<u8>, u32> = Map.new()
+    for b in 0u32..256u32 {
+        base_map.insert([b.to_u8()], b)
+    }
+    let sp_map: Map<str, u32> = Map.new()
+    sp_map.insert("<|end|>", 500u32)
+    sp_map.insert("<|end|>extra", 501u32)
+    let overlap_bpe: CoreBPE = CoreBPE.new(base_map, sp_map, .Cl100kBase)?
+    assert overlap_bpe.encode("<|end|>extra", .All)? == [501u32]
+    assert overlap_bpe.encode("<|end|>", .All)? == [500u32]
+    assert overlap_bpe.encode_with_policies("<|end|>extra", .Set(["<|end|>"]), .None)?[0u64] == 500u32
+}
+
+test "decode strict vs lossy, decode_tokens_bytes, and upstream decode_with_offsets" {
+    // Include tokens that split multi-byte UTF-8 scalars across token boundaries (like upstream `test_offsets.py`):
+    // - "👍" = F0 9F 91 8D -> [F0 9F] (9468), [91] (239), [8D] (235)
+    // - " Ġ除" = 20 C4 A0 E9 99 A4 -> [20 C4] (1000), [A0 E9 99 A4] (1001) (starts with continuation 0xA0!)
+    let bpe_text: str = build_test_tiktoken_bpe([
+        (str_bytes("hello"), 500u32),
+        (str_bytes(" world"), 501u32),
+        (str_bytes(" green"), 502u32),
+        (str_bytes(" cow"), 503u32),
+        ([0xF0u8, 0x9Fu8], 9468u32),
+        ([0x91u8], 239u32),
+        ([0x8Du8], 235u32),
+        ([0x20u8, 0xC4u8], 1000u32),
+        ([0xA0u8, 0xE9u8, 0x99u8, 0xA4u8], 1001u32),
+    ])
+    let enc: CoreBPE = EncodingSpec.cl100k_base().load(bpe_text)?
+
+    // Basic ASCII + special token offsets (`test_offsets.py::test_basic_offsets`).
+    let t1: Vec<u32> = enc.encode("hello world<|endoftext|> green cow", .All)?
+    let (s1, o1) = enc.decode_with_offsets(t1.view_of())?
+    assert s1 == "hello world<|endoftext|> green cow"
+    assert o1 == [0u64, 5u64, 11u64, 24u64, 30u64]
+
+    // Emoji split into 3 tokens -> all 3 map to character index 0!
+    let (s2, o2) = enc.decode_with_offsets([9468u32, 239u32, 235u32])?
+    assert s2 == "👍"
+    assert o2 == [0u64, 0u64, 0u64]
+
+    // Continuation-byte-leading token `[0xA0, 0xE9, 0x99, 0xA4]` (" Ġ除") -> offsets [0, 1]!
+    let (s3, o3) = enc.decode_with_offsets([1000u32, 1001u32])?
+    assert s3 == " Ġ除"
+    assert o3 == [0u64, 1u64]
+
+    // Lossy vs strict decode on truncated UTF-8 token `[9468]` (bytes 0xF0 0x9F).
+    let lossy: str = enc.decode([9468u32])?
+    assert lossy == "\u{FFFD}"
+    let strict_err: Result<str, Error> = try enc.decode_strict([9468u32])
+    assert strict_err is .Err(.InvalidUtf8 { .. })
+
+    // Unknown token error.
+    let unk_err: Result<Vec<u8>, Error> = try enc.decode_bytes([999999u32])
+    assert unk_err is .Err(.UnknownToken { token: 999999u32 })
+
+    // decode_tokens_bytes returns each token's raw bytes.
+    let per_tok: Vec<Vec<u8>> = enc.decode_tokens_bytes([500u32, 501u32])?
+    assert per_tok == [str_bytes("hello"), str_bytes(" world")]
+}
+
+test "tiktoken Base64 codec parser validation and roundtrip" {
+    // CRLF, blank lines, binary non-UTF-8 bytes, standard padding.
+    let raw: str = "\r\n  AQID 0\r\n/w== 1\n\naGVsbG8= 2\r\n"
+    let parsed: std.SecureMap<Vec<u8>, u32> = parse_tiktoken_bpe(raw)?
+    assert parsed.len() == 3u64
+    assert lookup_rank(parsed, [1u8, 2u8, 3u8]) == 0u32
+    assert lookup_rank(parsed, [255u8]) == 1u32
+    let hello: [u8] = "hello"
+    assert lookup_rank(parsed, hello) == 2u32
+
+    let serialized: str = format_tiktoken_bpe(parsed)
+    assert serialized == "AQID 0\n/w== 1\naGVsbG8= 2\n"
+
+    // Error cases with line numbers:
+    let bad_b64: Result<std.SecureMap<Vec<u8>, u32>, Error> = try parse_tiktoken_bpe("!!! 0\n")
+    assert bad_b64 is .Err(.InvalidBpeFormat { line: 1u64, .. })
+
+    let missing_rank: Result<std.SecureMap<Vec<u8>, u32>, Error> = try parse_tiktoken_bpe("YQ==\n")
+    assert missing_rank is .Err(.InvalidBpeFormat { line: 1u64, .. })
+
+    let extra_col: Result<std.SecureMap<Vec<u8>, u32>, Error> = try parse_tiktoken_bpe("YQ== 0 extra\n")
+    assert extra_col is .Err(.InvalidBpeFormat { line: 1u64, .. })
+
+    let bad_rank: Result<std.SecureMap<Vec<u8>, u32>, Error> = try parse_tiktoken_bpe("YQ== abc\n")
+    assert bad_rank is .Err(.InvalidBpeFormat { line: 1u64, .. })
+
+    let sentinel_rank: Result<std.SecureMap<Vec<u8>, u32>, Error> =
+        try parse_tiktoken_bpe("YQ== 4294967295\n")
+    assert sentinel_rank is .Err(.InvalidBpeFormat { line: 1u64, .. })
+
+    let dup_rank: Result<std.SecureMap<Vec<u8>, u32>, Error> =
+        try parse_tiktoken_bpe("YQ== 5\nYg== 5\n")
+    assert dup_rank is .Err(.DuplicateRank { rank: 5u32 })
+
+    let dup_tok: Result<std.SecureMap<Vec<u8>, u32>, Error> =
+        try parse_tiktoken_bpe("YQ== 1\nYQ== 2\n")
+    assert dup_tok is .Err(.InvalidVocabulary { .. })
+}
+
+test "count_tokens, truncate_to_tokens UTF-8 boundary safety, batch, and unstable" {
+    let bpe_text: str = build_test_tiktoken_bpe([
+        (str_bytes("hello"), 500u32),
+        (str_bytes(" world"), 501u32),
+        (str_bytes(" fanta"), 502u32),
+        (str_bytes(" fantastic"), 503u32),
+        (str_bytes(" fan"), 504u32),
+        (str_bytes("ta"), 505u32),
+        ([0xF0u8, 0x9Fu8], 9468u32),
+        ([0x91u8], 239u32),
+        ([0x8Du8], 235u32),
+    ])
+    let enc: CoreBPE = EncodingSpec.cl100k_base().load(bpe_text)?
+
+    // count_tokens and truncate_to_tokens with mid-emoji cut:
+    // "hello 👍 world" -> [500 ("hello"), space, 9468, 239, 235 ("👍"), 501 (" world")] = 6 tokens.
+    let s: str = "hello 👍 world"
+    assert enc.count_tokens(s) == 6u64
+    assert enc.truncate_to_tokens(s, 0u64) == ""
+    assert enc.truncate_to_tokens(s, 1u64) == "hello"
+    assert enc.truncate_to_tokens(s, 2u64) == "hello "
+    // max_tokens = 3 or 4 lands inside "👍" (tokens 9468 / 239) -> must NOT split emoji or emit U+FFFD!
+    let t3: str = enc.truncate_to_tokens(s, 3u64)
+    assert s.starts_with(t3)
+    assert enc.count_tokens(t3) <= 3u64
+    assert t3 == "hello "
+    let t4: str = enc.truncate_to_tokens(s, 4u64)
+    assert s.starts_with(t4)
+    assert enc.count_tokens(t4) <= 4u64
+    assert t4 == "hello "
+    assert enc.truncate_to_tokens(s, 5u64) == "hello 👍"
+    assert enc.truncate_to_tokens(s, 6u64) == s
+    assert enc.truncate_to_tokens(s, 100u64) == s
+
+    // Batch encode & decode.
+    let batch_in: Vec<str> = ["hello world", "hello 👍"]
+    let batch_toks: Vec<Vec<u32>> = enc.encode_batch(batch_in.view_of(), .None)?
+    assert batch_toks == enc.encode_ordinary_batch(batch_in.view_of())
+    assert enc.decode_batch(batch_toks.view_of())? == batch_in
+
+    // encode_with_unstable invariants:
+    // `text.starts_with(decode(stable))` and every completion extends to at least `text`.
+    let prompt: str = "hello fanta"
+    let prompt_bytes: [u8] = prompt
+    let (stable, completions) = enc.encode_with_unstable(prompt, .None)?
+    let stable_bytes: Vec<u8> = enc.decode_bytes(stable.view_of())?
+    assert std.bytes.starts_with(prompt_bytes, stable_bytes.view_of())
+    assert !completions.is_empty()
+    let saw_fantastic: bool = false
+    for seq in completions {
+        let full_toks: Vec<u32> = stable.clone()
+        full_toks.append_copy(seq)
+        let full_bytes: Vec<u8> = enc.decode_bytes(full_toks.view_of())?
+        assert std.bytes.starts_with(full_bytes.view_of(), prompt_bytes)
+        if seq == [503u32] {
+            saw_fantastic = true
+        }
+    }
+    assert saw_fantastic
+
+    // encode_single_piece bypasses regex splitting.
+    let sp_piece: [u8] = "hello world"
+    let sp_toks: Vec<u32> = enc.encode_single_piece(sp_piece)
+    assert enc.decode_strict(sp_toks.view_of())? == "hello world"
+
+    // encode_bytes handles arbitrary invalid UTF-8 sequences losslessly.
+    for i in 0u64..10u64 {
+        let bs: Vec<u8> = Vec.filled(i, 0x80u8)
+        let toks: Vec<u32> = enc.encode_bytes(bs.view_of())
+        assert enc.decode_bytes(toks.view_of())? == bs
+    }
+}
+
+test "EncodingSpec presets, model mapping, o200k_harmony, and load_verified" {
+    assert list_encoding_names().len() == 7u64
+
+    assert EncodingSpec.for_model("gpt2")?.name == "gpt2"
+    assert EncodingSpec.for_model("gpt-2")?.name == "gpt2"
+    assert EncodingSpec.for_model("text-davinci-003")?.name == "p50k_base"
+    assert EncodingSpec.for_model("text-davinci-edit-001")?.name == "p50k_edit"
+    assert EncodingSpec.for_model("text-davinci-001")?.name == "r50k_base"
+    assert EncodingSpec.for_model("gpt-3.5-turbo-0301")?.name == "cl100k_base"
+    assert EncodingSpec.for_model("gpt-35-turbo-16k")?.name == "cl100k_base"
+    assert EncodingSpec.for_model("gpt-4")?.name == "cl100k_base"
+    assert EncodingSpec.for_model("gpt-4-32k")?.name == "cl100k_base"
+    assert EncodingSpec.for_model("text-embedding-3-large")?.name == "cl100k_base"
+    assert EncodingSpec.for_model("ft:gpt-4:myorg")?.name == "cl100k_base"
+    assert EncodingSpec.for_model("gpt-4o")?.name == "o200k_base"
+    assert EncodingSpec.for_model("gpt-4o-2024-05-13")?.name == "o200k_base"
+    assert EncodingSpec.for_model("gpt-4.1-mini")?.name == "o200k_base"
+    assert EncodingSpec.for_model("gpt-5")?.name == "o200k_base"
+    assert EncodingSpec.for_model("o1")?.name == "o200k_base"
+    assert EncodingSpec.for_model("o3-mini")?.name == "o200k_base"
+    assert EncodingSpec.for_model("o4-mini")?.name == "o200k_base"
+    assert EncodingSpec.for_model("ft:gpt-4o:myorg")?.name == "o200k_base"
+    assert EncodingSpec.for_model("gpt-oss-120b")?.name == "o200k_harmony"
+
+    let unk: Result<EncodingSpec, Error> = try EncodingSpec.for_model("nonexistent-model-xyz")
+    assert unk is .Err(.UnknownEncoding { .. })
+
+    // Verify `o200k_harmony` loads all 1,090 special tokens into the O(N) byte trie cleanly.
+    let mini_bpe: str = build_test_tiktoken_bpe([])
+    let harmony: CoreBPE = EncodingSpec.o200k_harmony().load(mini_bpe)?
+    assert harmony.special_tokens().len() == 1090u64
+    assert harmony.encode("<|startoftext|>hi<|return|><|reserved_201087|>", .All)?[0u64] == 199998u32
+    let h_toks: Vec<u32> = harmony.encode("<|start|>ok<|end|>", .All)?
+    assert h_toks[0u64] == 200006u32
+    assert h_toks[h_toks.len() - 1u64] == 200007u32
+    assert harmony.decode_strict(h_toks.view_of())? == "<|start|>ok<|end|>"
+
+    // `load_verified` rejects mismatched SHA-256 and accepts matching SHA-256 + explicit_n_vocab.
+    let bad_ver: Result<CoreBPE, Error> = try EncodingSpec.cl100k_base().load_verified(mini_bpe)
+    assert bad_ver is .Err(.ChecksumMismatch { .. })
+
+    let mini_bytes: [u8] = mini_bpe
+    let mini_hash: str = std.enc.hex_32(std.crypto.sha256(mini_bytes))
+    let custom_spec: EncodingSpec = EncodingSpec {
+        name: "mini_verified",
+        pretokenizer: .Cl100kBase,
+        pat_str: CL100K_PAT_STR,
+        special_tokens: [(ENDOFTEXT, 256u32)],
+        explicit_n_vocab: .Some(257u32),
+        expected_sha256: .Some(mini_hash),
+    }
+    let verified: CoreBPE = custom_spec.load_verified(mini_bpe)?
+    assert verified.vocab_size() == 257u64
+    assert verified.n_vocab() == 257u64
+    assert verified.max_token_value() == 256u32
+    assert verified.pretokenizer() == .Cl100kBase
+    assert verified.token_byte_values().len() == 256u64
+}
+
+test "all constructors, validation errors, batch bytes, and catastrophic repetition" {
+    // Test `CoreBPE.from_secure_maps`, `from_entries`, `with_sip_key`, and `EncodingSpec.for_name`.
+    let custom_key: std.crypto.SipKey = std.crypto.SipKey.from_bytes([
+        1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8,
+        9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8,
+    ])
+    let enc_sm: std.SecureMap<Vec<u8>, u32> = std.SecureMap.with_key(custom_key)
+    let enc_entries: Vec<(Vec<u8>, u32)> = []
+    for b in 0u32..256u32 {
+        enc_sm.insert([b.to_u8()], b)
+        enc_entries.push(([b.to_u8()], b))
+    }
+    enc_sm.insert(str_bytes("aa"), 256u32)
+    enc_entries.push((str_bytes("aa"), 256u32))
+
+    let sp_sm: std.SecureMap<str, u32> = std.SecureMap.with_key(custom_key)
+    sp_sm.insert("<|eot|>", 300u32)
+    let sp_entries: Vec<(str, u32)> = [("<|eot|>", 300u32)]
+
+    let b1: CoreBPE = CoreBPE.from_secure_maps(enc_sm, sp_sm, .Cl100kBase)?
+    let b2: CoreBPE = CoreBPE.from_entries(enc_entries, sp_entries, .Cl100kBase)?
+    let b3: CoreBPE = CoreBPE.with_sip_key(enc_entries, sp_entries, .Cl100kBase, custom_key)?
+    assert b1.encode("aaaa<|eot|>", .All)? == [256u32, 256u32, 300u32]
+    assert b2.encode("aaaa<|eot|>", .All)? == [256u32, 256u32, 300u32]
+    assert b3.encode("aaaa<|eot|>", .All)? == [256u32, 256u32, 300u32]
+    assert b1.count_tokens_with_special("aaaa<|eot|>", .All)? == 3u64
+    assert b1.try_encode_ordinary("aaaa")? == [256u32, 256u32]
+
+    // Batch byte decoding.
+    let batch_bytes: Vec<Vec<u8>> = b1.decode_bytes_batch([[256u32], [300u32]])?
+    assert batch_bytes == [str_bytes("aa"), str_bytes("<|eot|>")]
+
+    // Validation errors on duplicate rank, special/mergeable collision, and empty special key.
+    let dup_rank_res: Result<CoreBPE, Error> = try CoreBPE.from_entries(
+        [(str_bytes("a"), 1u32), (str_bytes("b"), 1u32)],
+        [],
+        .Bytes,
+    )
+    assert dup_rank_res is .Err(.DuplicateRank { rank: 1u32 })
+
+    let sp_collide: Result<CoreBPE, Error> = try CoreBPE.from_entries(
+        [(str_bytes("a"), 10u32)],
+        [("<|x|>", 10u32)],
+        .Bytes,
+    )
+    assert sp_collide is .Err(.DuplicateRank { rank: 10u32 })
+
+    let empty_sp: Result<CoreBPE, Error> = try CoreBPE.from_entries(
+        [(str_bytes("a"), 0u32)],
+        [("", 1u32)],
+        .Bytes,
+    )
+    assert empty_sp is .Err(.InvalidVocabulary { .. })
+
+    // `EncodingSpec.for_name` resolves every built-in preset name cleanly.
+    for name in list_encoding_names() {
+        let spec: EncodingSpec = EncodingSpec.for_name(name)?
+        assert spec.name == name
+    }
+    let bad_name: Result<EncodingSpec, Error> = try EncodingSpec.for_name("nope")
+    assert bad_name is .Err(.UnknownEncoding { .. })
+
+    // `Error.format` yields descriptive non-empty diagnostics.
+    let fmt: str = Error.DisallowedSpecialToken { token: "<|endoftext|>" }.format()
+    assert fmt.contains("<|endoftext|>")
+    assert Error.UnknownToken { token: 42u32 }.format().contains("42")
+    assert Error.InvalidVocabSize { vocab_size: 10u32, min_required: 256u32 }.format().contains("256")
+
+    // Upstream `test_catastrophically_repetitive` across all 3 OpenAI pre-tokenizers (exercises heap path >= 100 B).
+    let bpe_r5: CoreBPE = CoreBPE.from_entries(enc_entries, [], .R50kBase)?
+    let bpe_cl: CoreBPE = CoreBPE.from_entries(enc_entries, [], .Cl100kBase)?
+    let bpe_o2: CoreBPE = CoreBPE.from_entries(enc_entries, [], .O200kBase)?
+    let chars: Vec<str> = ["^", "0", "a", "'s", " ", "\n"]
+    for c in chars {
+        let big: str = std.text.repeat(c, 220u64)
+        let big_sp: str = " ${big}"
+        let big_nl: str = "${big_sp}\n"
+        assert bpe_r5.decode_strict(bpe_r5.encode_ordinary(big).view_of())? == big
+        assert bpe_r5.decode_strict(bpe_r5.encode_ordinary(big_nl).view_of())? == big_nl
+        assert bpe_cl.decode_strict(bpe_cl.encode_ordinary(big).view_of())? == big
+        assert bpe_cl.decode_strict(bpe_cl.encode_ordinary(big_nl).view_of())? == big_nl
+        assert bpe_o2.decode_strict(bpe_o2.encode_ordinary(big).view_of())? == big
+        assert bpe_o2.decode_strict(bpe_o2.encode_ordinary(big_nl).view_of())? == big_nl
+    }
+}

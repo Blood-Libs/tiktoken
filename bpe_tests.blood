@@ -1,0 +1,183 @@
+/// Unit and differential tests for the core Byte-Pair Encoding (`bpe.blood`) merge engine.
+namespace tiktoken
+
+priv fn make_ranks(entries: Vec<(Vec<u8>, u32)>) -> std.SecureMap<Vec<u8>, u32> {
+    let m: std.SecureMap<Vec<u8>, u32> = std.SecureMap.with_key(deterministic_sip_key())
+    for e in entries {
+        m.insert(e.0.clone(), e.1)
+    }
+    m
+}
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let sl: [u8] = s
+    out.push_bytes(sl)
+    out
+}
+
+priv fn gpt2_zero_ranks() -> std.SecureMap<Vec<u8>, u32> {
+    // Exact OpenAI GPT-2 ranks from upstream `tests/test_encoding.py::test_simple_repeated`.
+    let m: std.SecureMap<Vec<u8>, u32> = std.SecureMap.with_key(deterministic_sip_key())
+    m.insert(bytes_of("0"), 15u32)
+    m.insert(bytes_of("00"), 405u32)
+    m.insert(bytes_of("000"), 830u32)
+    m.insert(bytes_of("0000"), 2388u32)
+    m.insert(bytes_of("00000"), 20483u32)
+    m.insert(bytes_of("000000"), 10535u32)
+    m.insert(bytes_of("0000000"), 24598u32)
+    m.insert(bytes_of("00000000"), 8269u32)
+    m.insert(bytes_of("0000000000000000"), 25645u32)
+    m
+}
+
+test "upstream lib.rs byte_pair_split simple_characters" {
+    let ranks: std.SecureMap<Vec<u8>, u32> = make_ranks([
+        (bytes_of("ab"), 0u32),
+        (bytes_of("cd"), 1u32),
+    ])
+    let piece: [u8] = "abcd"
+    let res: Vec<Vec<u8>> = byte_pair_split(ranks, piece)
+    assert res.len() == 2u64
+    assert res[0u64] == bytes_of("ab")
+    assert res[1u64] == bytes_of("cd")
+}
+
+test "upstream lib.rs byte_pair_split repeated_characters" {
+    let ranks: std.SecureMap<Vec<u8>, u32> = make_ranks([
+        (bytes_of("ab"), 0u32),
+        (bytes_of("cd"), 1u32),
+    ])
+    let piece: [u8] = "abab"
+    let res: Vec<Vec<u8>> = byte_pair_split(ranks, piece)
+    assert res.len() == 2u64
+    assert res[0u64] == bytes_of("ab")
+    assert res[1u64] == bytes_of("ab")
+}
+
+test "upstream test_simple_repeated exact GPT-2 merge priorities" {
+    let ranks: std.SecureMap<Vec<u8>, u32> = gpt2_zero_ranks()
+
+    let e1: [u8] = "0"
+    let e2: [u8] = "00"
+    let e3: [u8] = "000"
+    let e4: [u8] = "0000"
+    let e5: [u8] = "00000"
+    let e6: [u8] = "000000"
+    let e7: [u8] = "0000000"
+    let e8: [u8] = "00000000"
+    let e9: [u8] = "000000000"
+    let e10: [u8] = "0000000000"
+    let e11: [u8] = "00000000000"
+    let e12: [u8] = "000000000000"
+    let e13: [u8] = "0000000000000"
+    let e14: [u8] = "00000000000000"
+    let e15: [u8] = "000000000000000"
+    let e16: [u8] = "0000000000000000"
+    let e17: [u8] = "00000000000000000"
+
+    assert byte_pair_encode(ranks, e1) == [15u32]
+    assert byte_pair_encode(ranks, e2) == [405u32]
+    assert byte_pair_encode(ranks, e3) == [830u32]
+    assert byte_pair_encode(ranks, e4) == [2388u32]
+    assert byte_pair_encode(ranks, e5) == [20483u32]
+    assert byte_pair_encode(ranks, e6) == [10535u32]
+    assert byte_pair_encode(ranks, e7) == [24598u32]
+    assert byte_pair_encode(ranks, e8) == [8269u32]
+    assert byte_pair_encode(ranks, e9) == [10535u32, 830u32]
+    assert byte_pair_encode(ranks, e10) == [8269u32, 405u32]
+    assert byte_pair_encode(ranks, e11) == [8269u32, 830u32]
+    assert byte_pair_encode(ranks, e12) == [8269u32, 2388u32]
+    assert byte_pair_encode(ranks, e13) == [8269u32, 20483u32]
+    assert byte_pair_encode(ranks, e14) == [8269u32, 10535u32]
+    assert byte_pair_encode(ranks, e15) == [8269u32, 24598u32]
+    assert byte_pair_encode(ranks, e16) == [25645u32]
+    assert byte_pair_encode(ranks, e17) == [8269u32, 10535u32, 830u32]
+}
+
+test "small linear merge matches O(n log n) heap merge identically" {
+    let ranks: std.SecureMap<Vec<u8>, u32> = gpt2_zero_ranks()
+    for len in 1u64..=40u64 {
+        let zeros: str = std.text.repeat("0", len)
+        let bs: [u8] = zeros
+        let small: Vec<u32> = byte_pair_encode(ranks, bs)
+        let large: Vec<u32> = byte_pair_encode_large_only(ranks, bs)
+        assert small == large
+    }
+
+    // Left-to-right tie-breaking: "aaa" with only "aa" merged must yield ["aa", "a"], not ["a", "aa"].
+    let tie_ranks: std.SecureMap<Vec<u8>, u32> = make_ranks([
+        (bytes_of("a"), 0u32),
+        (bytes_of("b"), 1u32),
+        (bytes_of("aa"), 2u32),
+        (bytes_of("ab"), 3u32),
+        (bytes_of("ba"), 4u32),
+        (bytes_of("aab"), 5u32),
+        (bytes_of("aba"), 6u32),
+    ])
+    let samples: Vec<str> = [
+        "aaa",
+        "aaaa",
+        "aaaaa",
+        "aaabaaabaaa",
+        "abababababa",
+        "baaaabaaaabaa",
+    ]
+    for s in samples {
+        let bs: [u8] = s
+        let small: Vec<u32> = byte_pair_encode(tie_ranks, bs)
+        let large: Vec<u32> = byte_pair_encode_large_only(tie_ranks, bs)
+        assert small == large
+    }
+    let aaa: [u8] = "aaa"
+    assert byte_pair_encode(tie_ranks, aaa) == [2u32, 0u32]
+}
+
+test "large repetitive input triggers O(n log n) heap path cleanly" {
+    let ranks: std.SecureMap<Vec<u8>, u32> = gpt2_zero_ranks()
+    // 1600 zeros = 100 chunks of 16 zeros (rank 25645) via O(n log n) heap path.
+    let big: str = std.text.repeat("0", 1600u64)
+    let bs: [u8] = big
+    let toks: Vec<u32> = byte_pair_encode(ranks, bs)
+    assert toks.len() == 100u64
+    for tok in toks {
+        assert tok == 25645u32
+    }
+
+    // 1617 zeros = 100 * 16 + 17 -> 100 * [25645] + [8269, 10535, 830] (actually check total decoded length).
+    let big2: str = std.text.repeat("0", 257u64)
+    let bs2: [u8] = big2
+    let split2: Vec<Vec<u8>> = byte_pair_split(ranks, bs2)
+    let total_len: u64 = 0u64
+    for chunk in split2 {
+        total_len += chunk.len()
+    }
+    assert total_len == 257u64
+}
+
+test "byte_pair_merge boundaries and try_byte_pair_encode missing byte error" {
+    let ranks: std.SecureMap<Vec<u8>, u32> = make_ranks([
+        (bytes_of("a"), 0u32),
+        (bytes_of("b"), 1u32),
+        (bytes_of("ab"), 2u32),
+    ])
+    let empty: [u8] = ""
+    assert byte_pair_merge(ranks, empty).is_empty()
+    assert byte_pair_encode(ranks, empty).is_empty()
+    assert byte_pair_split(ranks, empty).is_empty()
+
+    let one: [u8] = "a"
+    assert byte_pair_merge(ranks, one).len() == 2u64
+    assert byte_pair_encode(ranks, one) == [0u32]
+
+    let ab: [u8] = "ab"
+    let merged: Vec<(u64, u32)> = byte_pair_merge(ranks, ab)
+    assert merged.len() == 2u64
+    assert merged[0u64].0 == 0u64
+    assert merged[1u64].0 == 2u64
+
+    // 'z' is absent from partial vocabulary -> try_byte_pair_encode fails cleanly.
+    let bad: [u8] = "az"
+    let res: Result<Vec<u32>, Error> = try try_byte_pair_encode(ranks, bad)
+    assert res is .Err(.UnknownByteToken { byte: 122u8 })
+}
