@@ -1,5 +1,9 @@
 # tiktoken
 
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/tiktoken@v0.1.0` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
 A fast, pure-Blood (`v0.0.26`) Byte-Pair Encoding (BPE) tokenizer for LLMs compatible with OpenAI
 [`tiktoken`](https://github.com/openai/tiktoken) (`cl100k_base`, `o200k_base`, `o200k_harmony`,
 `p50k_base`, `p50k_edit`, `r50k_base`, `gpt2`, plus custom `.tiktoken` vocabularies and pure-Blood
@@ -159,6 +163,27 @@ blood check
 blood test --engine vm
 blood lint
 ```
+
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `openai/tiktoken` 0.14.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`5574816988871301826`), ABBA interleaving, and `5×` liveness gates. Full harness and all 22 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** Load a 1,920-token `.tiktoken` BPE vocabulary (`cl100k_base` rules) and encode 80 realistic LLM prompts (112 KiB of prose, code, JSON, Unicode, `>100`-byte heap-merge pieces, and special tokens `<|endoftext|>`/`<|fim_prefix|>`).
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 1.121 ms/call | 5.112 ms/call | **Blood 4.56× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 2976 KiB | 4796 KiB | -38% |
+| **Native ELF binary** (stripped release) | 679.8 KiB | 1927.5 KiB | -65% |
+| **Release build time** (cold) | 3.2s | 13.1s | 4.1× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 1.663 ms/call | 8.588 ms/call | **Blood 5.16× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 137.6 KiB / **56.9 KiB** | 1243.3 KiB / 412.2 KiB | -86% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 105.3 KiB / **50.8 KiB** | 954.2 KiB / 345.5 KiB | -85% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0` (2.48s) | — | 0 failed, 0 refused |
+
+> **Honest note:** Blood is **4.56× faster natively** and **5.16× faster in WASM32**, with **65% smaller ELF**, **85% smaller `Oz` gzipped WASM** (`50.8 KiB` vs `345.5 KiB`, 6.8× smaller!), and 38% lower RSS — with `0 unsafe`. Honest caveat: `one_call` includes `CoreBPE` construction from the `.tiktoken` table; Blood uses a dedicated zero-alloc UCD 16.0.0 pre-tokenizer scanner, whereas upstream Rust `tiktoken` compiles the PCRE `cl100k_base` regex with backtracking `fancy-regex` and clones it 128× per `CoreBPE::new` for thread-local slots (steady-state throughput gap is smaller when `CoreBPE` is reused across many requests).
+<!-- blood-libs:benchmarks:end -->
 
 ## License & Credits
 
