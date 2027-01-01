@@ -1,8 +1,18 @@
 # tiktoken
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/tiktoken@v0.1.0` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/tiktoken/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/tiktoken/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/tiktoken@v0.1.0`
+> **Docs & Benchmarks:** [blood-libs.github.io/tiktoken/](https://blood-libs.github.io/tiktoken/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Core, Math & Systems
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 1.121 ms | 5.112 ms | **Blood 4.56× faster** |
+| WASM32 `Oz` gz | 50.8 KiB | 345.5 KiB | -85% |
+| Native ELF / RSS | 679.8 KiB / 2976 KiB | 1927.5 KiB / 4796 KiB | -65% ELF |
+| LLVM Tests | 22/22 passed (2.48s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 A fast, pure-Blood (`v0.0.26`) Byte-Pair Encoding (BPE) tokenizer for LLMs compatible with OpenAI
 [`tiktoken`](https://github.com/openai/tiktoken) (`cl100k_base`, `o200k_base`, `o200k_harmony`,
@@ -167,7 +177,7 @@ blood lint
 <!-- blood-libs:benchmarks:start -->
 ## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
 
-Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `openai/tiktoken` 0.14.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`5574816988871301826`), ABBA interleaving, and `5×` liveness gates. Full harness and all 100 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `openai/tiktoken` 0.14.0 using identical fixtures, identical FNV-1a 64-bit output checksums (`5574816988871301826`), ABBA interleaving, and `5×` liveness gates. Full harness and all 340 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
 
 **Workload:** Load a 1,920-token `.tiktoken` BPE vocabulary (`cl100k_base` rules) and encode 80 realistic LLM prompts (112 KiB of prose, code, JSON, Unicode, `>100`-byte heap-merge pieces, and special tokens `<|endoftext|>`/`<|fim_prefix|>`).
 
