@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tiktoken | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="tiktoken (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) BPE tokenizer compatible with OpenAI tiktoken (cl100k_base, o200k_base, r50k/p50k)">
+  <link rel="canonical" href="https://blood-libs.github.io/tiktoken/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="tiktoken | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="tiktoken (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) BPE tokenizer compatible with OpenAI tiktoken (cl100k_base, o200k_base, r50k/p50k)">
+  <meta property="og:url" content="https://blood-libs.github.io/tiktoken/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="tiktoken | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="tiktoken (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) BPE tokenizer compatible with OpenAI tiktoken (cl100k_base, o200k_base, r50k/p50k)">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "tiktoken", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) BPE tokenizer compatible with OpenAI tiktoken (cl100k_base, o200k_base, r50k/p50k)", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/tiktoken", "url": "https://blood-libs.github.io/tiktoken/", "license": "https://opensource.org/licenses/MIT", "keywords": ["blood", "blood-lang", "bpe", "llm", "tiktoken", "tokenizer", "wasm32", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">tiktoken</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="https://github.com/Blood-Libs/tiktoken" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>tiktoken</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) BPE tokenizer compatible with OpenAI tiktoken (cl100k_base, o200k_base, r50k/p50k)</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">22/22 native passed</strong> (2.48s)</span><span>Upstream <strong>openai/tiktoken 0.14.0</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/tiktoken" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/tiktoken/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/tiktoken@v0.1.0</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;tiktoken&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 4.56x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:21.9%"></div></div><span class="bar-val">1.121 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">5.112 ms</span></div>
+              <p class="bench-note">32 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 5.16x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:19.4%"></div></div><span class="bar-val">1.663 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">8.588 ms</span></div>
+              <p class="bench-note">17 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-65% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:35.3%"></div></div><span class="bar-val">679.8 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">1927.5 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>50.8 KiB</strong> vs Rust 345.5 KiB (-85%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-38% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:62.1%"></div></div><span class="bar-val">2976 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">4796 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">136081 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">5574816988871301826</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 5.07x / Rust 4.95x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">222844d290ec58818a991d4f6d115a30e6483fbaeb9a016742d819dad3c31f45</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p>Blood is <strong>4.56× faster natively</strong> and <strong>5.16× faster in WASM32</strong>, with <strong>65% smaller ELF</strong>, <strong>85% smaller <code>Oz</code> gzipped WASM</strong> (<code>50.8 KiB</code> vs <code>345.5 KiB</code>, 6.8× smaller!), and 38% lower RSS , with <code>0 unsafe</code>. Honest caveat: <code>one_call</code> includes <code>CoreBPE</code> construction from the <code>.tiktoken</code> table; Blood uses a dedicated zero-alloc UCD 16.0.0 pre-tokenizer scanner, whereas upstream Rust <code>tiktoken</code> compiles the PCRE <code>cl100k_base</code> regex with backtracking <code>fancy-regex</code> and clones it 128× per <code>CoreBPE::new</code> for thread-local slots (steady-state throughput gap is smaller when <code>CoreBPE</code> is reused across many requests).</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>A fast, pure-Blood (<code>v0.0.26</code>) Byte-Pair Encoding (BPE) tokenizer for LLMs compatible with OpenAI <a href="https://github.com/openai/tiktoken" rel="noopener"><code>tiktoken</code></a> (<code>cl100k_base</code>, <code>o200k_base</code>, <code>o200k_harmony</code>, <code>p50k_base</code>, <code>p50k_edit</code>, <code>r50k_base</code>, <code>gpt2</code>, plus custom <code>.tiktoken</code> vocabularies and pure-Blood BPE training).</p>
+<ul><li><strong>Pure &amp; sandbox-safe (<code>caps: []</code>, <code>0 unsafe</code>, zero I/O):</strong> runs identically on native targets, the Blood BIR VM, and freestanding <code>wasm32-unknown-unknown</code> without bundling multi-megabyte vocabulary blobs inside the package.</li><li><strong>Faithful dual-path BPE algorithm:</strong> matches <code>openai/tiktoken</code>&#x27;s exact merge precedence — cache-local linear merge (<code>piece.len &lt; 100</code>) and <code>O(n log n)</code> min-heap merge (<code>std.BinaryHeap&lt;std.Reverse&lt;Merge&gt;&gt;</code> for <code>piece.len &gt;= 100</code>), with single-token fast-path lookup over zero-copy <code>[u8]</code> slices in deterministic <code>std.SecureMap</code> tables.</li><li><strong>Zero-allocation OpenAI pre-tokenizers:</strong> dedicated UTF-8 scanners backed by Blood&#x27;s compile-time UCD 16.0.0 General Category table (<code>regex.ucd.decode_gc</code>) and <code>std.text.is_whitespace</code> — differentially verified against the official PCRE regex patterns for <code>r50k_base</code>, <code>p50k_base</code>, <code>cl100k_base</code>, and <code>o200k_base</code>, plus <code>CustomRegex</code>, <code>Whitespace</code>, and <code>Bytes</code> modes.</li><li><strong>Complete LLM &amp; <code>.tiktoken</code> tooling:</strong> RFC 4648 Base64 <code>.tiktoken</code> parser &amp; serializer, strict/lossy UTF-8 decoding, Unicode character offsets (<code>decode_with_offsets</code>), unstable completion enumeration (<code>encode_with_unstable</code>), <code>count_tokens</code>, UTF-8-safe <code>truncate_to_tokens</code>, SHA-256 verified preset loading (<code>EncodingSpec.load_verified</code>), and deterministic <code>train_bpe</code>.</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>tiktoken</code> to your Blood package:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">sh</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy sh snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/tiktoken@v0.1.0</code></pre></div>
+<p>Or declare it in <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    caps: []
+    deps: [
+        <span class="tok-kw">Dep</span> {
+            name: <span class="tok-str">&quot;tiktoken&quot;</span>
+            source: .Git { url: <span class="tok-str">&quot;https://github.com/Blood-Libs/tiktoken.git&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span> }
+        }
+    ]
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-load-an-official-openai-tiktoken-vocabulary">Load an official OpenAI <code>.tiktoken</code> vocabulary<a class="heading-anchor" href="#doc-load-an-official-openai-tiktoken-vocabulary" aria-label="Link to section">#</a></h3>
+<p>Read a <code>.tiktoken</code> file in your host layer (<code>cl100k_base.tiktoken</code>, <code>o200k_base.tiktoken</code>, etc.) and pass the text to the matching preset:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-com">// Resolve preset by OpenAI model name or encoding name:</span>
+<span class="tok-kw">let</span> spec: tiktoken.EncodingSpec = tiktoken.EncodingSpec.for_model(<span class="tok-str">&quot;gpt-4o&quot;</span>)?
+<span class="tok-com">// Use `load_verified` to verify the official SHA-256 checksum via pure std.crypto.sha256,</span>
+<span class="tok-com">// or `load` to accept custom/subset `.tiktoken` tables:</span>
+<span class="tok-kw">let</span> bpe: tiktoken.CoreBPE = spec.load_verified(o200k_bpe_text)?
+
+<span class="tok-kw">let</span> tokens: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u32</span>&gt; = bpe.encode_ordinary(<span class="tok-str">&quot;hello world&quot;</span>)
+<span class="tok-kw">let</span> text: <span class="tok-type">str</span> = bpe.decode(tokens.view_of())?
+<span class="tok-kw">let</span> strict: <span class="tok-type">str</span> = bpe.decode_strict(tokens.view_of())?</code></pre></div>
+<h3 id="doc-special-token-policies">Special token policies<a class="heading-anchor" href="#doc-special-token-policies" aria-label="Link to section">#</a></h3>
+<p>By default, <code>CoreBPE.encode</code> follows OpenAI <code>tiktoken</code>&#x27;s safety policy and fails with <code>Error.DisallowedSpecialToken</code> if a registered special token appears without being explicitly allowed:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-4" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-4"><span class="tok-com">// Rejects `&lt;|endoftext|&gt;` when not allowed:</span>
+<span class="tok-kw">let</span> blocked: <span class="tok-type">Result</span>&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u32</span>&gt;, tiktoken.Error&gt; = try bpe.encode(<span class="tok-str">&quot;&lt;|endoftext|&gt;&quot;</span>, .None)
+
+<span class="tok-com">// Allow all registered special tokens:</span>
+<span class="tok-kw">let</span> all_toks: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u32</span>&gt; = bpe.encode(<span class="tok-str">&quot;hello &lt;|endoftext|&gt;&quot;</span>, .All)?
+
+<span class="tok-com">// Allow only a specific subset (other special tokens still error):</span>
+<span class="tok-kw">let</span> only_eot: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u32</span>&gt; = bpe.encode(<span class="tok-str">&quot;hello &lt;|endoftext|&gt;&quot;</span>, .<span class="tok-type">Set</span>([<span class="tok-str">&quot;&lt;|endoftext|&gt;&quot;</span>]))?
+
+<span class="tok-com">// Encode non-allowed special tokens as ordinary text without failing:</span>
+<span class="tok-kw">let</span> as_text: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u32</span>&gt; = bpe.encode_with_policies(
+    <span class="tok-str">&quot;&lt;|endoftext|&gt; hello &lt;|fim_prefix|&gt;&quot;</span>,
+    .<span class="tok-type">Set</span>([<span class="tok-str">&quot;&lt;|fim_prefix|&gt;&quot;</span>]),
+    .None,
+)?</code></pre></div>
+<h3 id="doc-llm-context-window-helpers">LLM context-window helpers<a class="heading-anchor" href="#doc-llm-context-window-helpers" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-5" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-5"><span class="tok-kw">let</span> n: <span class="tok-type">u64</span> = bpe.count_tokens(prompt)
+
+<span class="tok-com">// Truncates cleanly to &lt;= 128 tokens without ever splitting multi-byte UTF-8 characters</span>
+<span class="tok-com">// or emitting U+FFFD replacement bytes:</span>
+<span class="tok-kw">let</span> clipped: <span class="tok-type">str</span> = bpe.truncate_to_tokens(prompt, <span class="tok-num">128u64</span>)
+
+<span class="tok-com">// Inspect per-token raw bytes and Unicode character start offsets:</span>
+<span class="tok-kw">let</span> pieces: <span class="tok-type">Vec</span>&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;&gt; = bpe.decode_tokens_bytes(tokens.view_of())?
+<span class="tok-kw">let</span> (decoded, offsets) = bpe.decode_with_offsets(tokens.view_of())?</code></pre></div>
+<h3 id="doc-train-a-custom-byte-level-bpe-tokenizer-and-export-tiktoken">Train a custom byte-level BPE tokenizer and export <code>.tiktoken</code><a class="heading-anchor" href="#doc-train-a-custom-byte-level-bpe-tokenizer-and-export-tiktoken" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-6" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-6"><span class="tok-kw">let</span> trained: tiktoken.CoreBPE = tiktoken.train_bpe_with_special(
+    corpus,
+    <span class="tok-num">4096u32</span>,
+    [<span class="tok-str">&quot;&lt;|endoftext|&gt;&quot;</span>, <span class="tok-str">&quot;&lt;|im_start|&gt;&quot;</span>, <span class="tok-str">&quot;&lt;|im_end|&gt;&quot;</span>],
+    .O200kBase,
+)?
+
+<span class="tok-com">// Export in canonical OpenAI `.tiktoken` format (`&lt;base64_token&gt; &lt;rank&gt;\n`):</span>
+<span class="tok-kw">let</span> bpe_file: <span class="tok-type">str</span> = trained.to_tiktoken_bpe()
+
+<span class="tok-com">// Reload anywhere (native, VM, or Wasm32):</span>
+<span class="tok-kw">let</span> reloaded: tiktoken.CoreBPE = tiktoken.CoreBPE.from_tiktoken_bpe(
+    bpe_file,
+    <span class="tok-type">Map</span>.new(),
+    .O200kBase,
+)?</code></pre></div>
+<h2 id="doc-feature-parity-matrix-vs-openaitiktoken">Feature &amp; Parity Matrix vs <code>openai/tiktoken</code><a class="heading-anchor" href="#doc-feature-parity-matrix-vs-openaitiktoken" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Area</th><th>Supported in <code>tiktoken</code> (<code>v0.1.0</code>)</th><th>Notes</th></tr></thead><tbody><tr><td><strong>BPE Merge Engine</strong></td><td><code>byte_pair_merge</code>, <code>byte_pair_encode</code>, <code>try_byte_pair_encode</code>, <code>byte_pair_split</code></td><td>Exact dual-path: linear <code>&lt; 100 B</code> + <code>O(n log n)</code> min-heap <code>&gt;= 100 B</code>, single-token fast path, zero-copy <code>[u8]</code> <code>SecureMap</code> lookups</td></tr><tr><td><strong>Pre-Tokenizers</strong></td><td><code>R50kBase</code>, <code>P50kBase</code>, <code>Cl100kBase</code>, <code>O200kBase</code>, <code>CustomRegex(str)</code>, <code>Whitespace</code>, <code>Bytes</code></td><td>Native UCD 16.0.0 zero-alloc scanners differentially verified against official OpenAI PCRE regexes</td></tr><tr><td><strong>Encoding APIs</strong></td><td><code>encode_ordinary</code>, <code>try_encode_ordinary</code>, <code>encode</code>, <code>encode_with_policies</code>, <code>encode_with_special_tokens</code>, <code>encode_single_token</code>, <code>encode_single_token_str</code>, <code>encode_single_piece</code>, <code>encode_bytes</code>, <code>encode_with_unstable</code>, <code>encode_ordinary_batch</code>, <code>encode_batch</code></td><td>O(N) special-token byte trie with 256-bit first-byte filter (handles <code>o200k_harmony</code>&#x27;s 1,090 special tokens cleanly)</td></tr><tr><td><strong>Decoding APIs</strong></td><td><code>decode_bytes</code>, <code>decode</code> (lossy UTF-8), <code>decode_strict</code>, <code>decode_single_token_bytes</code>, <code>decode_tokens_bytes</code>, <code>decode_with_offsets</code>, <code>decode_batch</code>, <code>decode_bytes_batch</code></td><td>Matches upstream UTF-8 continuation-byte character offset rules</td></tr><tr><td><strong><code>.tiktoken</code> Format</strong></td><td><code>parse_tiktoken_bpe</code>, <code>parse_tiktoken_bpe_entries</code>, <code>format_tiktoken_bpe</code>, <code>CoreBPE.from_tiktoken_bpe</code>, <code>CoreBPE.to_tiktoken_bpe</code></td><td>Built-in RFC 4648 Base64 via <code>std.enc</code>; strict line/rank validation</td></tr><tr><td><strong>OpenAI Presets &amp; Models</strong></td><td><code>gpt2</code>, <code>r50k_base</code>, <code>p50k_base</code>, <code>p50k_edit</code>, <code>cl100k_base</code>, <code>o200k_base</code>, <code>o200k_harmony</code>, <code>EncodingSpec.for_name</code>, <code>EncodingSpec.for_model</code>, <code>encoding_name_for_model</code>, <code>list_encoding_names</code>, <code>load</code>, <code>load_verified</code></td><td>Full <code>MODEL_TO_ENCODING</code> &amp; <code>MODEL_PREFIX_TO_ENCODING</code> tables (<code>gpt-5</code>, <code>gpt-4.1</code>, <code>gpt-4o</code>, <code>o1</code>/<code>o3</code>/<code>o4-mini</code>, <code>gpt-4</code>, <code>gpt-3.5-turbo</code>, <code>gpt-oss-*</code>, <code>text-embedding-3-*</code>, <code>ft:*</code>, etc.) + SHA-256 verification</td></tr><tr><td><strong>LLM &amp; Training Extras</strong></td><td><code>count_tokens</code>, <code>count_tokens_with_special</code>, <code>truncate_to_tokens</code>, <code>train_bpe</code>, <code>train_bpe_with_special</code></td><td>Pure deterministic byte-level BPE trainer and UTF-8-safe context truncation</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Zero I/O by design (<code>caps: []</code>):</strong> unlike Python <code>tiktoken</code>, this package never reads files from disk or downloads <code>.tiktoken</code> blobs over HTTP/Azure. Callers load <code>.tiktoken</code> text in their host layer and pass it to <code>EncodingSpec.load</code> / <code>EncodingSpec.load_verified</code> / <code>CoreBPE.from_tiktoken_bpe</code>. Vocabulary files are intentionally not embedded so the package stays tiny in <code>wasm32-unknown-unknown</code>.</li><li><strong>Sequential batch APIs:</strong> <code>encode_batch</code> / <code>decode_batch</code> execute sequentially in pure code rather than spawning OS threads (<code>caps: []</code>, deterministic on VM and Wasm32). Hosts needing parallelism can fan out across immutable <code>CoreBPE</code> values with <code>std.tasks</code>.</li><li><strong>Legacy GPT-2 data-gym format (<code>vocab.bpe</code> + <code>encoder.json</code>):</strong> only the standard <code>.tiktoken</code> Base64 format is parsed; convert legacy GPT-2 files to <code>.tiktoken</code> or use <code>r50k_base.tiktoken</code>.</li><li><strong><code>o200k_harmony</code> rank <code>200018</code>:</strong> upstream <code>openai_public.py</code> maps both <code>&lt;|endofprompt|&gt;</code> and <code>&lt;|reserved_200018|&gt;</code> to rank <code>200018</code>; to preserve strict rank bijection in the decoder table, <code>EncodingSpec.o200k_harmony()</code> keeps <code>&lt;|reserved_200018|&gt;</code> at <code>200018</code> (1,090 unique special tokens).</li><li><strong>HashDoS keying under <code>caps: []</code>:</strong> default constructors use a deterministic SipHash-1-3 key so the library needs no <code>.Random</code> capability. Services exposing untrusted custom vocabularies can pass an OS-seeded <code>std.crypto.SipKey</code> via <code>CoreBPE.with_sip_key</code>.</li></ul>
+<h2 id="doc-verification">Verification<a class="heading-anchor" href="#doc-verification" aria-label="Link to section">#</a></h2>
+<div class="copy-block"><div class="copy-head"><span class="mono">sh</span><button type="button" class="copy-btn" data-copy="doc-code-7" aria-label="Copy sh snippet">Copy</button></div><pre><code id="doc-code-7"><span class="tok-kw">blood</span> <span class="tok-kw">check</span>
+<span class="tok-kw">blood</span> <span class="tok-kw">test</span> --engine vm
+<span class="tok-kw">blood</span> <span class="tok-kw">lint</span></code></pre></div>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>openai/tiktoken</code> 0.14.0 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>5574816988871301826</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 100 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> Load a 1,920-token <code>.tiktoken</code> BPE vocabulary (<code>cl100k_base</code> rules) and encode 80 realistic LLM prompts (112 KiB of prose, code, JSON, Unicode, <code>&gt;100</code>-byte heap-merge pieces, and special tokens <code>&lt;|endoftext|&gt;</code>/<code>&lt;|fim_prefix|&gt;</code>).</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">1.121 ms/call</td><td class="num">5.112 ms/call</td><td><strong>Blood 4.56× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">2976 KiB</td><td class="num">4796 KiB</td><td>-38%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">679.8 KiB</td><td class="num">1927.5 KiB</td><td>-65%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">3.2s</td><td class="num">13.1s</td><td>4.1× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">1.663 ms/call</td><td class="num">8.588 ms/call</td><td><strong>Blood 5.16× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">137.6 KiB / <strong>56.9 KiB</strong></td><td class="num">1243.3 KiB / 412.2 KiB</td><td>-86% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">105.3 KiB / <strong>50.8 KiB</strong></td><td class="num">954.2 KiB / 345.5 KiB</td><td>-85% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0</code> (2.48s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> Blood is <strong>4.56× faster natively</strong> and <strong>5.16× faster in WASM32</strong>, with <strong>65% smaller ELF</strong>, <strong>85% smaller <code>Oz</code> gzipped WASM</strong> (<code>50.8 KiB</code> vs <code>345.5 KiB</code>, 6.8× smaller!), and 38% lower RSS — with <code>0 unsafe</code>. Honest caveat: <code>one_call</code> includes <code>CoreBPE</code> construction from the <code>.tiktoken</code> table; Blood uses a dedicated zero-alloc UCD 16.0.0 pre-tokenizer scanner, whereas upstream Rust <code>tiktoken</code> compiles the PCRE <code>cl100k_base</code> regex with backtracking <code>fancy-regex</code> and clones it 128× per <code>CoreBPE::new</code> for thread-local slots (steady-state throughput gap is smaller when <code>CoreBPE</code> is reused across many requests).</p></blockquote>
+<h2 id="doc-license-credits">License &amp; Credits<a class="heading-anchor" href="#doc-license-credits" aria-label="Link to section">#</a></h2>
+<p>Licensed under the <a href="https://github.com/Blood-Libs/tiktoken/blob/main/LICENSE" rel="noopener">MIT License</a>. See <a href="https://github.com/Blood-Libs/tiktoken/blob/main/NOTICE.md" rel="noopener">NOTICE.md</a> for upstream attribution to <code>openai/tiktoken</code> (MIT License, Copyright (c) 2022 OpenAI, Shantanu Jain).</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">12 Blood files, 3,829 LOC, 11 public functions, and 17 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      <p class="section-lead" style="margin-top:-0.5rem;">Declared dependencies: <span class="mono">regex</span> (Blood package source).</p>
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 11 of 11 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="bpe.blood pub fn byte_pair_merge(ranks: std.securemap&lt;vec&lt;u8&gt;, u32&gt;, piece: [u8]) -&gt; vec&lt;(u64, u32)&gt; pub fn byte_pair_split(ranks: std.securemap&lt;vec&lt;u8&gt;, u32&gt;, piece: [u8]) -&gt; vec&lt;vec&lt;u8&gt;&gt; pub fn byte_pair_encode(ranks: std.securemap&lt;vec&lt;u8&gt;, u32&gt;, piece: [u8]) -&gt; vec&lt;u32&gt; pub fn try_byte_pair_encode( ranks: std.securemap&lt;vec&lt;u8&gt;, u32&gt;, piece: [u8], ) -&gt; vec&lt;u32&gt; fails "><summary><span class="mod-file">bpe.blood</span><span class="mod-meta mod-hide-sm">396 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">4 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> byte_pair_merge(ranks: std.SecureMap&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, <span class="tok-type">u32</span>&gt;, piece: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;(<span class="tok-type">u64</span>, <span class="tok-type">u32</span>)&gt;</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> byte_pair_split(ranks: std.SecureMap&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, <span class="tok-type">u32</span>&gt;, piece: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;&gt;</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> byte_pair_encode(ranks: std.SecureMap&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, <span class="tok-type">u32</span>&gt;, piece: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u32</span>&gt;</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> try_byte_pair_encode( ranks: std.SecureMap&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, <span class="tok-type">u32</span>&gt;, piece: [<span class="tok-type">u8</span>], ) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u32</span>&gt; <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/tiktoken/blob/main/bpe.blood" rel="noopener">View bpe.blood on GitHub</a></p></div></details><details class="module-row" data-search="codec.blood pub fn parse_tiktoken_bpe_entries(bpe_text: str) -&gt; vec&lt;(vec&lt;u8&gt;, u32)&gt; fails pub fn parse_tiktoken_bpe(bpe_text: str) -&gt; std.securemap&lt;vec&lt;u8&gt;, u32&gt; fails pub fn format_tiktoken_bpe(ranks: std.securemap&lt;vec&lt;u8&gt;, u32&gt;) -&gt; str "><summary><span class="mod-file">codec.blood</span><span class="mod-meta mod-hide-sm">170 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">3 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_tiktoken_bpe_entries(bpe_text: <span class="tok-type">str</span>) -&gt; <span class="tok-type">Vec</span>&lt;(<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, <span class="tok-type">u32</span>)&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_tiktoken_bpe(bpe_text: <span class="tok-type">str</span>) -&gt; std.SecureMap&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, <span class="tok-type">u32</span>&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> format_tiktoken_bpe(ranks: std.SecureMap&lt;<span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt;, <span class="tok-type">u32</span>&gt;) -&gt; <span class="tok-type">str</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/tiktoken/blob/main/codec.blood" rel="noopener">View codec.blood on GitHub</a></p></div></details><details class="module-row" data-search="core.blood  pub enum specialpolicy pub enum disallowedpolicy pub struct corebpe"><summary><span class="mod-file">core.blood</span><span class="mod-meta mod-hide-sm">1052 LOC</span><span class="mod-meta mod-hide-sm">3 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> SpecialPolicy</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> DisallowedPolicy</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> CoreBPE</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/tiktoken/blob/main/core.blood" rel="noopener">View core.blood on GitHub</a></p></div></details><details class="module-row" data-search="error.blood  pub enum error"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">57 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Error</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/tiktoken/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="presets.blood pub fn list_encoding_names() -&gt; vec&lt;str&gt; pub fn encoding_name_for_model(model_name: str) -&gt; str fails pub const endoftext pub const fim_prefix pub const fim_middle pub const fim_suffix pub const endofprompt pub const startoftext pub const r50k_pat_str pub const cl100k_pat_str pub const o200k_pat_str pub struct encodingspec"><summary><span class="mod-file">presets.blood</span><span class="mod-meta mod-hide-sm">304 LOC</span><span class="mod-meta mod-hide-sm">10 types</span><span class="mod-meta">2 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> ENDOFTEXT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FIM_PREFIX</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FIM_MIDDLE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> FIM_SUFFIX</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> ENDOFPROMPT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> STARTOFTEXT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> R50K_PAT_STR</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> CL100K_PAT_STR</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> O200K_PAT_STR</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> EncodingSpec</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> list_encoding_names() -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">str</span>&gt;</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> encoding_name_for_model(model_name: <span class="tok-type">str</span>) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/tiktoken/blob/main/presets.blood" rel="noopener">View presets.blood on GitHub</a></p></div></details><details class="module-row" data-search="pretokenizer.blood  pub enum pretokenizer pub struct piecespan"><summary><span class="mod-file">pretokenizer.blood</span><span class="mod-meta mod-hide-sm">663 LOC</span><span class="mod-meta mod-hide-sm">2 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> PreTokenizer</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> PieceSpan</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/tiktoken/blob/main/pretokenizer.blood" rel="noopener">View pretokenizer.blood on GitHub</a></p></div></details><details class="module-row" data-search="trainer.blood pub fn train_bpe( corpus: str, vocab_size: u32, pretokenizer: pretokenizer, ) -&gt; corebpe fails pub fn train_bpe_with_special( corpus: str, vocab_size: u32, special_tokens: vec&lt;str&gt;, pretokenizer: pretokenizer, ) -&gt; corebpe fails pub const min_bpe_vocab_size"><summary><span class="mod-file">trainer.blood</span><span class="mod-meta mod-hide-sm">197 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">2 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> MIN_BPE_VOCAB_SIZE</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> train_bpe( corpus: <span class="tok-type">str</span>, vocab_size: <span class="tok-type">u32</span>, pretokenizer: PreTokenizer, ) -&gt; CoreBPE <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> train_bpe_with_special( corpus: <span class="tok-type">str</span>, vocab_size: <span class="tok-type">u32</span>, special_tokens: <span class="tok-type">Vec</span>&lt;<span class="tok-type">str</span>&gt;, pretokenizer: PreTokenizer, ) -&gt; CoreBPE <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/tiktoken/blob/main/trainer.blood" rel="noopener">View trainer.blood on GitHub</a></p></div></details><details class="module-row" data-search="bpe_tests.blood test suite"><summary><span class="mod-file">bpe_tests.blood</span><span class="mod-meta mod-hide-sm">183 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/tiktoken/blob/main/bpe_tests.blood" rel="noopener">View bpe_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="core_tests.blood test suite"><summary><span class="mod-file">core_tests.blood</span><span class="mod-meta mod-hide-sm">469 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/tiktoken/blob/main/core_tests.blood" rel="noopener">View core_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="pretokenizer_tests.blood test suite"><summary><span class="mod-file">pretokenizer_tests.blood</span><span class="mod-meta mod-hide-sm">149 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/tiktoken/blob/main/pretokenizer_tests.blood" rel="noopener">View pretokenizer_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="trainer_roundtrip_tests.blood test suite"><summary><span class="mod-file">trainer_roundtrip_tests.blood</span><span class="mod-meta mod-hide-sm">189 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/tiktoken/blob/main/trainer_roundtrip_tests.blood" rel="noopener">View trainer_roundtrip_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Text, Search &amp; Unicode. Topics: blood, blood-lang, bpe, llm, tiktoken, tokenizer, wasm32, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../safetensors/"><div class="pkg-card-top"><span class="pkg-name">safetensors</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">HuggingFace SafeTensors zero-copy ML/LLM weight codec: all 22 dtypes (FP4/FP6/FP8/BF16/F16/C64), strict contiguity/overlap/polyglot validation &amp; 8B-aligned serializer</p></a><a class="pkg-card" href="../tantivy/"><div class="pkg-card-top"><span class="pkg-name">tantivy</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Embedded full-text search engine with BM25, phrases, facets, and RamDirectory</p></a><a class="pkg-card" href="../fst/"><div class="pkg-card-top"><span class="pkg-name">fst</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Finite State Transducers (Map/Set) with Levenshtein, Subsequence, and multi-FST set ops</p></a><a class="pkg-card" href="../unicode-text/"><div class="pkg-card-top"><span class="pkg-name">unicode-text</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Unicode 18.0.0 UAX #29 segmentation, UAX #15 NFC/NFD/NFKC/NFKD normalization, and UAX #11 terminal width</p></a><a class="pkg-card" href="../textwrap/"><div class="pkg-card-top"><span class="pkg-name">textwrap</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Knuth-Plass optimal-fit and greedy Unicode-aware word wrapping, ANSI-preserving wrap, indent/dedent/refill, and hyphenation</p></a><a class="pkg-card" href="../gpt-mbr/"><div class="pkg-card-top"><span class="pkg-name">gpt-mbr</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc UEFI GPT (512B/4096B, Primary+Backup, IEEE CRC-32, 22 Type GUIDs, UTF-16LE) &amp; Legacy/Protective MBR partition codec + SliceGptWriter</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../whatwg-url/"><span class="pager-dir">Previous package</span><span class="pager-name">whatwg-url</span></a><a class="next" href="../graphql-parser/"><span class="pager-dir">Next package</span><span class="pager-name">graphql-parser</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>
